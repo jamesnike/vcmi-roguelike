@@ -20,6 +20,7 @@
 #include "../ResourceSet.h"
 #include "../TurnTimerInfo.h"
 #include "../bonuses/Bonus.h"
+#include "../serializer/ESerializationVersion.h"
 #include "../gameState/EVictoryLossCheckResult.h"
 #include "../gameState/RumorState.h"
 #include "../gameState/QuestInfo.h"
@@ -436,6 +437,7 @@ struct DLL_LINKAGE SetAvailableHero : public CPackForClient
 	HeroTypeID hid; //HeroTypeID::NONE if no hero
 	CSimpleArmy army;
 	bool replenishPoints;
+	int32_t partialReplenishPercent = 0; // 0 = no partial recovery; >0 = restore to this % of max (move + mana)
 
 	void visitTyped(ICPackVisitor & visitor) override;
 
@@ -447,6 +449,10 @@ struct DLL_LINKAGE SetAvailableHero : public CPackForClient
 		h & hid;
 		h & army;
 		h & replenishPoints;
+		if(h.version >= ESerializationVersion::ROGUELIKE_RETREAT_RECOVERY)
+			h & partialReplenishPercent;
+		else
+			partialReplenishPercent = 0;
 	}
 };
 
@@ -525,6 +531,7 @@ struct DLL_LINKAGE PlayerEndsGame : public CPackForClient
 	EVictoryLossCheckResult victoryLossCheckResult;
 	StatisticDataSet statistic;
 	bool silentEnd = false;
+	bool isAutoAdventure = false;
 
 	void visitTyped(ICPackVisitor & visitor) override;
 
@@ -534,6 +541,7 @@ struct DLL_LINKAGE PlayerEndsGame : public CPackForClient
 		h & victoryLossCheckResult;
 		h & statistic;
 		h & silentEnd;
+		h & isAutoAdventure;
 	}
 };
 

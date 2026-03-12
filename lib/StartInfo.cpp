@@ -290,8 +290,12 @@ void BattleOnlyModeStartInfo::serializeJson(JsonSerializeFormat & handler)
 		}
 		{
 			auto secSkillLevelArray = s->enterArray("secSkillLevel");
-			secSkillLevelArray.resize(8, JsonNode::JsonType::DATA_VECTOR);
-			for(int j = 0; j < 8; j++)
+			secSkillLevelArray.resize(12, JsonNode::JsonType::DATA_VECTOR);
+			// When loading older saves that have fewer than 12 slots, only read as many as exist
+			const int savedSlotCount = handler.saving ? 12 : static_cast<int>(std::min(secSkillLevelArray.size(), (size_t)12));
+			logGlobal->debug("[BattleOnlyModeStartInfo] serializeJson slot=%d saving=%d savedSlotCount=%d arraySize=%d",
+				i, (int)handler.saving, savedSlotCount, (int)secSkillLevelArray.size());
+			for(int j = 0; j < savedSlotCount; j++)
 			{
 				JsonArraySerializer inner = secSkillLevelArray.enterArray(j);
 				inner->serializeId("skill", secSkillLevel[i][j].first);

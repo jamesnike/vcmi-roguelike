@@ -83,7 +83,7 @@ public:
 	void waitWhileContains(const T & item)
 	{
 		TLock lock(mx);
-		cond.wait(lock, [this, &item](){ return !vstd::contains(items, item);});
+		cond.wait(lock, [this, &item](){ return isTerminating || !vstd::contains(items, item);});
 
 		if (isTerminating)
 			throw TerminationRequestedException();

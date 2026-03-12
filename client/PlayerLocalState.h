@@ -51,6 +51,9 @@ class PlayerLocalState
 
 	SpellID currentSpell;
 
+	/// Reachability data for an enemy hero (shown as overlay on right-click hold).
+	std::shared_ptr<const CPathsInfo> enemyHeroReachability;
+
 	void synchronizeState();
 public:
 
@@ -98,6 +101,11 @@ public:
 
 	void serialize(JsonNode & dest) const;
 	void deserialize(const JsonNode & source);
+
+	/// Enemy hero reachability overlay (right-click hold)
+	void setEnemyReachability(std::shared_ptr<const CPathsInfo> info);
+	void clearEnemyReachability();
+	const CPathsInfo * getEnemyReachability() const;
 
 	/// Changes currently selected object
 	void setSelection(const CArmedInstance *sel);

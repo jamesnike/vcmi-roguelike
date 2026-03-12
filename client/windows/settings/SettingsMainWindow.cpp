@@ -17,6 +17,7 @@
 #include "OtherOptionsTab.h"
 
 #include "CMT.h"
+#include "../../../lib/campaign/CampaignState.h"
 #include "../../../lib/texts/CGeneralTextHandler.h"
 #include "../../../lib/GameLibrary.h"
 #include "CPlayerInterface.h"
@@ -63,8 +64,9 @@ SettingsMainWindow::SettingsMainWindow(BattleInterface * parentBattleUi) : Inter
 	assert(restartButton);
 
 	loadButton->block(GAME->server().isGuest());
-	saveButton->block(GAME->server().isGuest() || parentBattleUi);
-	restartButton->block(GAME->server().isGuest());
+	const bool isRoguelike = GAME->server().si && GAME->server().si->campState && GAME->server().si->campState->isRoguelikeCampaign();
+	saveButton->block(GAME->server().isGuest() || parentBattleUi || isRoguelike);
+	restartButton->block(GAME->server().isGuest() || isRoguelike);
 
 	int defaultTabIndex = 0;
 	if(parentBattleUi != nullptr)

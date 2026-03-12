@@ -34,7 +34,15 @@ void CAdventureAI::battleStart(const BattleID & battleID, const CCreatureSet * a
 {
 	assert(!battleAI);
 	assert(cbc);
-	battleAI = CDynLibHandler::getNewBattleAI(getBattleAIName());
+	try
+	{
+		battleAI = CDynLibHandler::getNewBattleAI(getBattleAIName());
+	}
+	catch(const std::exception & e)
+	{
+		logGlobal->error("Failed to load battle AI '%s': %s. Falling back to StupidAI.", getBattleAIName(), e.what());
+		battleAI = CDynLibHandler::getNewBattleAI("StupidAI");
+	}
 	battleAI->initBattleInterface(env, cbc);
 	battleAI->battleStart(battleID, army1, army2, tile, hero1, hero2, side, replayAllowed);
 }

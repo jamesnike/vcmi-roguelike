@@ -25,10 +25,145 @@
 #include "../modding/CModHandler.h"
 #include "../modding/IdentifierStorage.h"
 #include "../modding/ModScope.h"
+#include "../CCreatureHandler.h"
+#include "../CSkillHandler.h"
+#include "../spells/CSpellHandler.h"
+#include "../entities/artifact/CArtHandler.h"
 #include "../texts/CGeneralTextHandler.h"
 #include "../texts/TextOperations.h"
 
 VCMI_LIB_NAMESPACE_BEGIN
+
+namespace
+{
+bool isVirtualRoguelikeCampaign(const std::string & name)
+{
+	return boost::istarts_with(name, "virtual:roguelike20");
+}
+
+CampaignScenario buildRoguelikeScenario(int index)
+{
+	CampaignScenario scenario;
+	scenario.mapName = "virtual:roguelike20:stage:" + std::to_string(index + 1);
+	if(index == 20)
+	{
+		scenario.scenarioName.appendRawString("Boss Stage");
+		scenario.regionText.appendRawString("Final Boss");
+	}
+	else
+	{
+		scenario.scenarioName.appendRawString("Stage " + std::to_string(index + 1));
+		scenario.regionText.appendRawString("Roguelike stage " + std::to_string(index + 1));
+	}
+	scenario.regionColor = static_cast<ui8>(index % 8);
+	scenario.difficulty = 1;
+	if(index > 0)
+		scenario.preconditionRegions.insert(CampaignScenarioID(index - 1));
+
+	scenario.travelOptions.startOptions = CampaignStartOptions::START_BONUS;
+	scenario.travelOptions.playerColor = PlayerColor(0);
+
+	const auto strongestHero = HeroTypeID::CAMP_STRONGEST;
+	const auto fallbackSpell = SpellID::MAGIC_ARROW;
+	const auto fallbackCreature = CreatureID::ARCHER;
+	const auto fallbackSkill = SecondarySkill::LOGISTICS;
+	const auto fallbackArtifact = ArtifactID::TITANS_THUNDER;
+
+	SpellID selectedSpell = fallbackSpell;
+	if(!LIBRARY->spellh->objects.empty())
+		selectedSpell = LIBRARY->spellh->objects.front()->getId();
+
+	CreatureID selectedCreature = fallbackCreature;
+	if(!LIBRARY->creh->objects.empty())
+		selectedCreature = LIBRARY->creh->objects.front()->getId();
+
+	SecondarySkill selectedSecondarySkill = fallbackSkill;
+	if(!LIBRARY->skillh->objects.empty())
+		selectedSecondarySkill = LIBRARY->skillh->objects.front()->getId();
+
+	ArtifactID selectedArtifact = fallbackArtifact;
+	for(const auto & artifact : LIBRARY->arth->objects)
+	{
+		if(artifact->getId() == ArtifactID::SPELL_SCROLL || artifact->getId() == ArtifactID::SPELLBOOK)
+			continue;
+		selectedArtifact = artifact->getId();
+		break;
+	}
+
+	// 3 groups of 3 choices (resource, hero progression, strategic bonuses)
+	scenario.travelOptions.bonusesToChoose.emplace_back(CampaignBonusStartingResources{GameResID(EGameResID::GOLD), 2000 + index * 50});
+	scenario.travelOptions.bonusesToChoose.emplace_back(CampaignBonusStartingResources{GameResID(EGameResID::WOOD), 15});
+	scenario.travelOptions.bonusesToChoose.emplace_back(CampaignBonusStartingResources{GameResID(EGameResID::ORE), 15});
+
+	scenario.travelOptions.bonusesToChoose.emplace_back(CampaignBonusPrimarySkill{strongestHero, {2, 0, 0, 0}});
+	scenario.travelOptions.bonusesToChoose.emplace_back(CampaignBonusSecondarySkill{strongestHero, selectedSecondarySkill, 1});
+	scenario.travelOptions.bonusesToChoose.emplace_back(CampaignBonusSpell{strongestHero, selectedSpell});
+
+	scenario.travelOptions.bonusesToChoose.emplace_back(CampaignBonusCreatures{strongestHero, selectedCreature, 20 + index});
+	scenario.travelOptions.bonusesToChoose.emplace_back(CampaignBonusArtifact{strongestHero, selectedArtifact});
+	scenario.travelOptions.bonusesToChoose.emplace_back(CampaignBonusBuilding{BuildingID{}, BuildingID::FORT});
+
+	return scenario;
+}
+
+JsonNode buildVirtualRoguelikeCampaignJson()
+{
+	JsonNode campaign;
+	campaign["version"].Integer() = static_cast<si64>(CampaignVersion::VCMI);
+	campaign["name"].String() = "Roguelike";
+	campaign["description"].String() = "Roguelike campaign with persistent meta rewards and a final boss.";
+	campaign["author"].String() = "VCMI";
+	campaign["authorContact"].String() = "";
+	campaign["campaignVersion"].String() = "1.0";
+	campaign["creationDateTime"].Integer() = static_cast<si64>(std::time(nullptr));
+	campaign["allowDifficultySelection"].Bool() = true;
+	campaign["roguelike"].Bool() = true;
+	campaign["maxHeroesOnMap"].Integer() = 4;
+	campaign["music"].String() = "AI Theme";
+	campaign["loadingBackground"].String() = "CAMPBACK";
+	campaign["videoRim"].clear();
+	campaign["introVideo"].clear();
+	campaign["outroVideo"].clear();
+
+	auto & regions = campaign["regions"];
+	regions["prefix"].String() = "CAMP";
+	regions["colorSuffixLength"].Float() = 0;
+	regions["background"].String() = "CAMPBACK";
+	for(int i = 0; i < 21; ++i)
+	{
+		JsonNode desc;
+		desc["infix"].String() = "IGN";
+		desc["x"].Float() = 20 + (i % 10) * 75;
+		desc["y"].Float() = 60 + (i / 10) * 155;
+		desc["labelPos"]["x"].Float() = desc["x"].Float() + 20;
+		desc["labelPos"]["y"].Float() = desc["y"].Float() + 10;
+		regions["desc"].Vector().push_back(desc);
+	}
+
+	for(int i = 0; i < 21; ++i)
+	{
+		const auto scenario = buildRoguelikeScenario(i);
+		JsonNode node;
+		node["map"].String() = scenario.mapName;
+		for(const auto & req : scenario.preconditionRegions)
+			node["preconditions"].Vector().push_back(JsonNode(req.getNum()));
+		node["color"].Integer() = scenario.regionColor;
+		node["difficulty"].Integer() = scenario.difficulty;
+		node["regionText"].String() = scenario.regionText.toString();
+		node["heroKeeps"].Vector().clear();
+		node["keepCreatures"].Vector().clear();
+		node["keepArtifacts"].Vector().clear();
+		node["startOptions"].String() = "bonus";
+		node["playerColor"].String() = "red";
+		for(const auto & bonus : scenario.travelOptions.bonusesToChoose)
+			node["bonuses"].Vector().push_back(bonus.toJson());
+
+		campaign["scenarios"].Vector().push_back(node);
+	}
+
+	return campaign;
+}
+}
 
 void CampaignHandler::readCampaign(Campaign * ret, const std::vector<ui8> & input, const std::string & filename, const std::string & modName, const std::string & encoding)
 {
@@ -56,12 +191,23 @@ void CampaignHandler::readCampaign(Campaign * ret, const std::vector<ui8> & inpu
 		{
 			auto scenarioID = static_cast<CampaignScenarioID>(ret->scenarios.size());
 			ret->scenarios[scenarioID] = readScenarioFromJson(scenario);
+			if(ret->scenarios[scenarioID].mapName.empty())
+				ret->scenarios[scenarioID].mapName = "virtual:roguelike20:stage:" + std::to_string(scenarioID.getNum() + 1);
 		}
 	}
 }
 
 std::unique_ptr<Campaign> CampaignHandler::getHeader( const std::string & name)
 {
+	if(isVirtualRoguelikeCampaign(name))
+	{
+		auto ret = std::make_unique<Campaign>();
+		const auto json = buildVirtualRoguelikeCampaignJson().toCompactString();
+		const std::vector<ui8> input(json.begin(), json.end());
+		readCampaign(ret.get(), input, name, "vcmi", "utf-8");
+		return ret;
+	}
+
 	ResourcePath resourceID(name, EResType::CAMPAIGN);
 	std::string modName = LIBRARY->modh->findResourceOrigin(resourceID);
 	std::string encoding = LIBRARY->modh->findResourceEncoding(resourceID);
@@ -77,6 +223,23 @@ std::unique_ptr<Campaign> CampaignHandler::getHeader( const std::string & name)
 
 std::shared_ptr<CampaignState> CampaignHandler::getCampaign( const std::string & name )
 {
+	if(isVirtualRoguelikeCampaign(name))
+	{
+		auto ret = std::make_shared<CampaignState>();
+		const auto json = buildVirtualRoguelikeCampaignJson().toCompactString();
+		const std::vector<ui8> input(json.begin(), json.end());
+		readCampaign(ret.get(), input, name, "vcmi", "utf-8");
+
+		auto seed0 = ret->getOrCreateStageSeed(CampaignScenarioID(0));
+		auto bossType = static_cast<RoguelikeBossType>(
+			static_cast<uint32_t>(seed0) % static_cast<uint32_t>(RoguelikeBossType::COUNT));
+		ret->setRoguelikeBossType(bossType);
+
+		ret->generateBuiltInRuleCandidates();
+
+		return ret;
+	}
+
 	ResourcePath resourceID(name, EResType::CAMPAIGN);
 	const std::string & modName = LIBRARY->modh->findResourceOrigin(resourceID);
 	const std::string & encoding = LIBRARY->modh->findResourceEncoding(resourceID);
@@ -149,6 +312,8 @@ void CampaignHandler::readHeaderFromJson(CampaignHeader & ret, JsonNode & reader
 	ret.campaignVersion.appendRawString(reader["campaignVersion"].String());
 	ret.creationDateTime = reader["creationDateTime"].Integer();
 	ret.difficultyChosenByPlayer = reader["allowDifficultySelection"].Bool();
+	ret.roguelikeMode = reader["roguelike"].Bool();
+	ret.maxHeroesOnMapOverride = reader["maxHeroesOnMap"].isNull() ? -1 : static_cast<int>(reader["maxHeroesOnMap"].Integer());
 	ret.music = AudioPath::fromJson(reader["music"]);
 	ret.filename = filename;
 	ret.modName = modName;
@@ -171,6 +336,9 @@ JsonNode CampaignHandler::writeHeaderToJson(CampaignHeader & header)
 	node["campaignVersion"].String() = header.campaignVersion.toString();
 	node["creationDateTime"].Integer() = header.creationDateTime;
 	node["allowDifficultySelection"].Bool() = header.difficultyChosenByPlayer;
+	node["roguelike"].Bool() = header.roguelikeMode;
+	if(header.maxHeroesOnMapOverride > 0)
+		node["maxHeroesOnMap"].Integer() = header.maxHeroesOnMapOverride;
 	node["music"].String() = header.music.getName();
 	node["loadingBackground"].String() = header.loadingBackground.getName();
 	node["videoRim"].String() = header.videoRim.getName();
@@ -202,7 +370,7 @@ CampaignScenario CampaignHandler::readScenarioFromJson(JsonNode & reader)
 	};
 
 	CampaignScenario ret;
-	ret.mapName = reader["map"].String();
+	ret.mapName = reader["map"].isNull() ? "" : reader["map"].String();
 	for(auto & g : reader["preconditions"].Vector())
 		ret.preconditionRegions.insert(static_cast<CampaignScenarioID>(g.Integer()));
 

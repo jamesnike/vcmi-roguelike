@@ -17,6 +17,7 @@
 #include "../../lib/CPlayerState.h"
 #include "../../lib/IGameSettings.h"
 #include "../../lib/StartInfo.h"
+#include "../../lib/campaign/CampaignState.h"
 #include "../../lib/entities/hero/CHeroClass.h"
 #include "../../lib/entities/hero/CHero.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
@@ -26,6 +27,9 @@
 #include "../../lib/gameState/CGameState.h"
 #include "../../lib/gameState/TavernHeroesPool.h"
 #include "../../lib/gameState/TavernSlot.h"
+#include "../../lib/GameLibrary.h"
+#include "../../lib/spells/CSpellHandler.h"
+#include "../../lib/mapping/CMap.h"
 #include "../../lib/IGameSettings.h"
 
 HeroPoolProcessor::HeroPoolProcessor(CGameHandler * gameHandler)
@@ -65,6 +69,19 @@ TavernHeroSlot HeroPoolProcessor::selectSlotForRole(const PlayerColor & player, 
 		return TavernHeroSlot::NATIVE;
 }
 
+int32_t HeroPoolProcessor::getRetreatRecoveryPercent() const
+{
+	const auto & campState = gameHandler->gameInfo().getStartInfo()->campState;
+	if(!campState)
+		return 0;
+
+	for(const auto & pb : campState->getPersistentBonuses())
+		if(pb.getType() == CampaignBonusType::RETREAT_RECOVERY)
+			return pb.getValue<CampaignBonusRetreatRecovery>().percent;
+
+	return 0;
+}
+
 void HeroPoolProcessor::onHeroSurrendered(const PlayerColor & color, const CGHeroInstance * hero)
 {
 	SetAvailableHero sah;
@@ -74,6 +91,7 @@ void HeroPoolProcessor::onHeroSurrendered(const PlayerColor & color, const CGHer
 	sah.player = color;
 	sah.hid = hero->getHeroTypeID();
 	sah.replenishPoints = false;
+	sah.partialReplenishPercent = getRetreatRecoveryPercent();
 	gameHandler->sendAndApply(sah);
 }
 
@@ -88,6 +106,7 @@ void HeroPoolProcessor::onHeroEscaped(const PlayerColor & color, const CGHeroIns
 	sah.army.clearSlots();
 	sah.army.setCreature(SlotID(0), hero->getHeroType()->initialArmy.at(0).creature, 1);
 	sah.replenishPoints = false;
+	sah.partialReplenishPercent = getRetreatRecoveryPercent();
 
 	gameHandler->sendAndApply(sah);
 }
@@ -159,11 +178,22 @@ bool HeroPoolProcessor::hireHero(const ObjectInstanceID & objectID, const HeroTy
 	if (!playerState && gameHandler->complain("Invalid player!"))
 		return false;
 
-	if (playerState->resources[EGameResID::GOLD] < GameConstants::HERO_GOLD_COST && gameHandler->complain("Not enough gold for buying hero!"))
+	const int hireCost = GameConstants::HERO_GOLD_COST * (1 << playerState->heroHiresThisDay);
+
+	if (playerState->resources[EGameResID::GOLD] < hireCost && gameHandler->complain("Not enough gold for buying hero!"))
 		return false;
 
-	if (gameHandler->gameInfo().getHeroCount(player, false) >= gameHandler->gameInfo().getSettings().getInteger(EGameSettings::HEROES_PER_PLAYER_ON_MAP_CAP) && gameHandler->complain("Cannot hire hero, too many wandering heroes already!"))
-		return false;
+	{
+		const auto & campState = gameHandler->gameInfo().getStartInfo()->campState;
+		int heroMapCap = (campState && campState->getMaxHeroesOnMapOverride() > 0)
+			? campState->getMaxHeroesOnMapOverride()
+			: gameHandler->gameInfo().getSettings().getInteger(EGameSettings::HEROES_PER_PLAYER_ON_MAP_CAP);
+		if(campState && campState->hasBuiltInRule(RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO)
+			&& playerState->isHuman())
+			heroMapCap = 2;
+		if (gameHandler->gameInfo().getHeroCount(player, false) >= heroMapCap && gameHandler->complain("Cannot hire hero, too many wandering heroes already!"))
+			return false;
+	}
 
 	if (gameHandler->gameInfo().getHeroCount(player, true) >= gameHandler->gameInfo().getSettings().getInteger(EGameSettings::HEROES_PER_PLAYER_TOTAL_CAP) && gameHandler->complain("Cannot hire hero, too many heroes garrisoned and wandering heroes present!"))
 		return false;
@@ -238,12 +268,68 @@ bool HeroPoolProcessor::hireHero(const ObjectInstanceID & objectID, const HeroTy
 	// apply netpack -> this will remove hired hero from pool
 	gameHandler->sendAndApply(hr);
 
+	// Roguelike: AI-recruited heroes start at level 1 (no stage-scaled experience).
+	// Only starting heroes receive the experience bonus (applied in initHeroes).
+	// Spells are still granted at higher stages so AI recruits aren't completely
+	// outclassed in the spell department.
+	{
+		const auto * si = gameHandler->gameState().getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign() && !playerState->isHuman())
+		{
+			const int stageIndex = static_cast<int>(si->campState->conqueredScenarios().size());
+
+			const CGHeroInstance * hiredHero = nullptr;
+			for(const auto * h : gameHandler->gameState().getPlayerState(player)->getHeroes())
+			{
+				if(h->getHeroTypeID() == heroToRecruit)
+				{ hiredHero = h; break; }
+			}
+
+			// Spells: stage 5+ → level 3, stage 10+ → level 4, stage 15+ → level 5
+			if(hiredHero && stageIndex >= 5)
+			{
+				std::vector<int> spellLevels;
+				if(stageIndex >= 5)  spellLevels.push_back(3);
+				if(stageIndex >= 10) spellLevels.push_back(4);
+				if(stageIndex >= 15) spellLevels.push_back(5);
+
+				if(!hiredHero->hasSpellbook())
+					gameHandler->giveHeroNewArtifact(hiredHero, ArtifactID::SPELLBOOK, ArtifactPosition::SPELLBOOK);
+
+				std::map<int, std::vector<SpellID>> spellsByLevel;
+				for(const auto & sid : gameHandler->gameState().getMap().allowedSpells)
+				{
+					const auto * sp = sid.toEntity(LIBRARY->spells());
+					if(sp && sp->getLevel() >= 3 && sp->getLevel() <= 5)
+						spellsByLevel[sp->getLevel()].push_back(sid);
+				}
+
+				std::set<SpellID> toGive;
+				CRandomGenerator rng;
+				for(const int lvl : spellLevels)
+				{
+					const auto & pool = spellsByLevel[lvl];
+					if(pool.empty()) continue;
+					const int idx = rng.nextInt(0, static_cast<int>(pool.size()) - 1);
+					toGive.insert(pool[idx]);
+				}
+
+				if(!toGive.empty())
+				{
+					gameHandler->changeSpells(hiredHero, true, toGive);
+				logGlobal->info("ROGUELIKE AI hired hero spells: hero=%s stage=%d spells=%d",
+					hiredHero->getNameTranslated(), stageIndex, static_cast<int>(toGive.size()));
+				}
+			}
+		}
+	}
+
 	if(recruitableHeroes[0] == recruitedHero)
 		selectNewHeroForSlot(player, TavernHeroSlot::NATIVE, false, false, nextHero);
 	else
 		selectNewHeroForSlot(player, TavernHeroSlot::RANDOM, false, false, nextHero);
 
-	gameHandler->giveResource(player, EGameResID::GOLD, -GameConstants::HERO_GOLD_COST);
+	gameHandler->giveResource(player, EGameResID::GOLD, -hireCost);
 
 	if(town)
 		gameHandler->objectVisited(town, recruitedHero);

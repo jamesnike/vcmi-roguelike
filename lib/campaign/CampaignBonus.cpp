@@ -28,6 +28,43 @@ static const std::map<std::string, CampaignBonusType> bonusTypeMap = {
 	{"resource", CampaignBonusType::RESOURCE},
 	{"prevHero", CampaignBonusType::HEROES_FROM_PREVIOUS_SCENARIO},
 	{"hero", CampaignBonusType::HERO},
+	{"creatureUpgrade", CampaignBonusType::CREATURE_UPGRADE},
+	{"heroExperience",  CampaignBonusType::HERO_EXPERIENCE},
+	{"excludeCreature", CampaignBonusType::EXCLUDE_CREATURE},
+	{"extraHero",       CampaignBonusType::EXTRA_HERO},
+	{"movementPoints",  CampaignBonusType::MOVEMENT_POINTS},
+	{"morale",          CampaignBonusType::MORALE},
+	{"luck",            CampaignBonusType::LUCK},
+	{"creatureGrowth",  CampaignBonusType::CREATURE_GROWTH},
+	{"incomeGold",      CampaignBonusType::INCOME_GOLD},
+	{"incomeWoodOre",   CampaignBonusType::INCOME_WOODORE},
+	{"incomeRare",      CampaignBonusType::INCOME_RARE},
+	{"townCreatures",   CampaignBonusType::TOWN_CREATURES},
+	{"extraHeroExp",    CampaignBonusType::EXTRA_HERO_EXP},
+	{"extraHeroBuild",  CampaignBonusType::EXTRA_HERO_BUILD},
+	{"extraHeroFixedChoice", CampaignBonusType::EXTRA_HERO_FIXED_CHOICE},
+	{"extraHeroPrimarySkill", CampaignBonusType::EXTRA_HERO_PRIMARY_SKILL},
+	{"extraHeroSecondarySkill", CampaignBonusType::EXTRA_HERO_SECONDARY_SKILL},
+	{"extraHeroSpell",  CampaignBonusType::EXTRA_HERO_SPELL},
+	{"revealAIRange",   CampaignBonusType::REVEAL_AI_RANGE},
+	{"revealAIStats",   CampaignBonusType::REVEAL_AI_STATS},
+	{"movementCap",     CampaignBonusType::MOVEMENT_CAP},
+	{"extraHeroMovement", CampaignBonusType::EXTRA_HERO_MOVEMENT},
+	{"creatureDefBuff", CampaignBonusType::CREATURE_DEF_BUFF},
+	{"creatureAtkBuff", CampaignBonusType::CREATURE_ATK_BUFF},
+	{"extraHeroExtraBuild", CampaignBonusType::EXTRA_HERO_EXTRA_BUILD},
+	{"extraHeroRecruitDiscount", CampaignBonusType::EXTRA_HERO_RECRUIT_DISCOUNT},
+	{"doublePrimarySkill",   CampaignBonusType::DOUBLE_PRIMARY_SKILL},
+	{"doubleHeroExp",        CampaignBonusType::DOUBLE_HERO_EXP},
+	{"doubleCreatureStack",  CampaignBonusType::DOUBLE_CREATURE_STACK},
+	{"doubleCreatureGrowth", CampaignBonusType::DOUBLE_CREATURE_GROWTH},
+	{"doubleTownCreatures",  CampaignBonusType::DOUBLE_TOWN_CREATURES},
+	{"doubleCreatureBuff",   CampaignBonusType::DOUBLE_CREATURE_BUFF},
+	{"doubleIncome",         CampaignBonusType::DOUBLE_INCOME},
+	{"doubleStartingGold",   CampaignBonusType::DOUBLE_STARTING_GOLD},
+	{"doubleStartingResource", CampaignBonusType::DOUBLE_STARTING_RESOURCE},
+	{"retreatRecovery",      CampaignBonusType::RETREAT_RECOVERY},
+	{"mondayGoldReserve",    CampaignBonusType::MONDAY_GOLD_RESERVE},
 };
 
 static const std::map<std::string, HeroTypeID> heroSpecialMap = {
@@ -253,6 +290,21 @@ CampaignBonus::CampaignBonus(const JsonNode & bjson, CampaignStartOptions mode)
 			data = CampaignBonusStartingHero{player, hero};
 			break;
 		}
+		case CampaignBonusType::CREATURE_UPGRADE: //roguelike: upgrade an existing creature stack
+		{
+			HeroTypeID hero(decodeHeroTypeID(bjson["hero"]));
+			CreatureID fromCreature(CreatureID::decode(bjson["fromCreature"].String()));
+			CreatureID toCreature(CreatureID::decode(bjson["toCreature"].String()));
+			data = CampaignBonusCreatureUpgrade{hero, fromCreature, toCreature};
+			break;
+		}
+		case CampaignBonusType::HERO_EXPERIENCE: //roguelike: grant raw experience to hero
+		{
+			HeroTypeID hero(decodeHeroTypeID(bjson["hero"]));
+			TExpType experience = bjson["experience"].Integer();
+			data = CampaignBonusHeroExperience{hero, experience};
+			break;
+		}
 		default:
 			throw std::runtime_error("Corrupted or unsupported h3c file");
 	}
@@ -346,6 +398,79 @@ JsonNode CampaignBonus::toJson() const
 			bnode["hero"] = encodeHeroTypeID(bonusValue.hero);
 			break;
 		}
+		case CampaignBonusType::CREATURE_UPGRADE:
+		{
+			const auto & bonusValue = getValue<CampaignBonusCreatureUpgrade>();
+			bnode["hero"] = encodeHeroTypeID(bonusValue.hero);
+			bnode["fromCreature"].String() = CreatureID::encode(bonusValue.fromCreature.getNum());
+			bnode["toCreature"].String() = CreatureID::encode(bonusValue.toCreature.getNum());
+			break;
+		}
+		case CampaignBonusType::HERO_EXPERIENCE:
+		{
+			const auto & bonusValue = getValue<CampaignBonusHeroExperience>();
+			bnode["hero"] = encodeHeroTypeID(bonusValue.hero);
+			bnode["experience"].Integer() = bonusValue.experience;
+			break;
+		}
+		case CampaignBonusType::CREATURE_DEF_BUFF:
+		{
+			const auto & v = getValue<CampaignBonusCreatureDefBuff>();
+			bnode["hero"] = encodeHeroTypeID(v.hero);
+			bnode["tier"].Integer() = v.tier;
+			bnode["defense"].Integer() = v.defense;
+			bnode["hp"].Integer() = v.hp;
+			break;
+		}
+		case CampaignBonusType::CREATURE_ATK_BUFF:
+		{
+			const auto & v = getValue<CampaignBonusCreatureAtkBuff>();
+			bnode["hero"] = encodeHeroTypeID(v.hero);
+			bnode["tier"].Integer() = v.tier;
+			bnode["attack"].Integer() = v.attack;
+			bnode["damage"].Integer() = v.damage;
+			break;
+		}
+		case CampaignBonusType::DOUBLE_PRIMARY_SKILL:
+		{
+			const auto & v = getValue<CampaignBonusDoublePrimarySkill>();
+			bnode["skill"].Integer() = v.skill;
+			break;
+		}
+		case CampaignBonusType::DOUBLE_CREATURE_STACK:
+		{
+			const auto & v = getValue<CampaignBonusDoubleCreatureStack>();
+			if(v.creature != CreatureID::NONE)
+				bnode["creature"].String() = CreatureID::encode(v.creature.getNum());
+			break;
+		}
+		case CampaignBonusType::DOUBLE_CREATURE_GROWTH:
+		{
+			bnode["tier"].Integer() = getValue<CampaignBonusDoubleCreatureGrowth>().tier;
+			break;
+		}
+		case CampaignBonusType::DOUBLE_TOWN_CREATURES:
+		{
+			bnode["tier"].Integer() = getValue<CampaignBonusDoubleTownCreatures>().tier;
+			break;
+		}
+		case CampaignBonusType::DOUBLE_CREATURE_BUFF:
+		{
+			bnode["tier"].Integer() = getValue<CampaignBonusDoubleCreatureBuff>().tier;
+			break;
+		}
+		case CampaignBonusType::DOUBLE_INCOME:
+		{
+			bnode["isGold"].Bool() = getValue<CampaignBonusDoubleIncome>().isGold;
+			break;
+		}
+		case CampaignBonusType::DOUBLE_STARTING_RESOURCE:
+		{
+			bnode["resource"].Integer() = getValue<CampaignBonusDoubleStartingResource>().resource.getNum();
+			break;
+		}
+		default:
+			break;
 	}
 	return bnode;
 }

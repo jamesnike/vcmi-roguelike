@@ -530,7 +530,7 @@
 			"movementPointsSea" : [ 1500 ],
       
 			/// maximal secondary skills per hero
-			"skillPerHero" : 8,
+			"skillPerHero" : 12,
 			
 			/// Base scouting range for hero without any range modifiers
 			"baseScoutingRange" : 5,
@@ -782,11 +782,11 @@
 			// So, "gems" : 200 will give AI player 200% of his daily income of gems over week, or, in other words,
 			// giving AI player 2 additional gems per week for every owned Gem Pond
 			"weeklyBonusesAI" : {
-				"pawn"  : { "gold" : -175 },
-				"knight": {},
-				"rook"  : {},
-				"queen" : { "wood" : 275 , "mercury" : 100, "ore" : 275, "sulfur" : 100, "crystal" : 100, "gems" : 100, "gold" : 175},
-				"king"  : { "wood" : 375 , "mercury" : 200, "ore" : 375, "sulfur" : 200, "crystal" : 200, "gems" : 200, "gold" : 350}
+				"pawn"  : {},
+				"knight": { "wood" : 50,  "ore" : 50,  "gold" : 75 },
+				"rook"  : { "wood" : 125, "mercury" : 50,  "ore" : 125, "sulfur" : 50,  "crystal" : 50,  "gems" : 50,  "gold" : 125},
+				"queen" : { "wood" : 600, "mercury" : 250, "ore" : 600, "sulfur" : 250, "crystal" : 250, "gems" : 250, "gold" : 500},
+				"king"  : { "wood" : 1000, "mercury" : 500, "ore" : 1000, "sulfur" : 500, "crystal" : 500, "gems" : 500, "gold" : 1000}
 			}
 		},
 

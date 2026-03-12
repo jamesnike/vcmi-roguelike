@@ -753,6 +753,11 @@ void LobbyRestartGame::visitTyped(ICPackVisitor & visitor)
 	visitor.visitLobbyRestartGame(*this);
 }
 
+void LobbyCampaignAction::visitTyped(ICPackVisitor & visitor)
+{
+	visitor.visitLobbyCampaignAction(*this);
+}
+
 void LobbyStartGame::visitTyped(ICPackVisitor & visitor)
 {
 	visitor.visitLobbyStartGame(*this);
@@ -843,6 +848,16 @@ void LobbySetDifficulty::visitTyped(ICPackVisitor & visitor)
 	visitor.visitLobbySetDifficulty(*this);
 }
 
+void LobbySetRoguelikeQuickDominance::visitTyped(ICPackVisitor & visitor)
+{
+	visitor.visitLobbySetRoguelikeQuickDominance(*this);
+}
+
+void LobbySetRoguelikeAutoAdventure::visitTyped(ICPackVisitor & visitor)
+{
+	visitor.visitLobbySetRoguelikeAutoAdventure(*this);
+}
+
 void LobbyForceSetPlayer::visitTyped(ICPackVisitor & visitor)
 {
 	visitor.visitLobbyForceSetPlayer(*this);
@@ -856,6 +871,11 @@ void LobbyShowMessage::visitTyped(ICPackVisitor & visitor)
 void LobbyPvPAction::visitTyped(ICPackVisitor & visitor)
 {
 	visitor.visitLobbyPvPAction(*this);
+}
+
+void LobbySetRoguelikeBuiltInRule::visitTyped(ICPackVisitor & visitor)
+{
+	visitor.visitLobbySetRoguelikeBuiltInRule(*this);
 }
 
 void LobbyDelete::visitTyped(ICPackVisitor & visitor)

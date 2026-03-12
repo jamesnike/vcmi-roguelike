@@ -52,6 +52,8 @@ class HeroPoolProcessor : boost::noncopyable
 
 	TavernHeroSlot selectSlotForRole(const PlayerColor & player, TavernSlotRole roleID);
 
+	int32_t getRetreatRecoveryPercent() const;
+
 public:
 	HeroPoolProcessor(CGameHandler * gameHandler);
 

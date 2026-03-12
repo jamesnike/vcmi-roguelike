@@ -22,6 +22,13 @@ class AdventureOptions : public CWindowObject
 	std::shared_ptr<CButton> dig;
 	std::shared_ptr<CButton> scenInfo;
 	std::shared_ptr<CButton> replay;
+	std::shared_ptr<CButton> abandonStage;
+	std::shared_ptr<CButton> autoAdventure;
+	std::shared_ptr<CButton> completeStageDev;
+
+	void onAbandonStage();
+	void onAutoAdventure();
+	void onCompleteStageDev();
 
 public:
 	AdventureOptions();

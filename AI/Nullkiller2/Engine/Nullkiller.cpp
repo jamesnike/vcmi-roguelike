@@ -12,6 +12,7 @@
 
 #include "../../../lib/CPlayerState.h"
 #include "../../lib/StartInfo.h"
+#include "../../lib/campaign/CampaignState.h"
 #include "../../lib/pathfinder/PathfinderCache.h"
 #include "../../lib/pathfinder/PathfinderOptions.h"
 #include "../AIGateway.h"
@@ -74,7 +75,9 @@ void Nullkiller::init(const std::shared_ptr<CCallback> & cbInput, AIGateway * ai
 	aiGw = aiGwInput;
 	playerID = aiGwInput->playerID;
 
-	settings = std::make_unique<Settings>(cc->getStartInfo()->difficulty);
+	const auto & campState = cc->getStartInfo()->campState;
+	const bool isRoguelike = campState && campState->isRoguelikeCampaign();
+	settings = std::make_unique<Settings>(cc->getStartInfo()->difficulty, isRoguelike);
 
 	PathfinderOptions pathfinderOptions(*cc);
 	pathfinderOptions.useTeleportTwoWay = true;

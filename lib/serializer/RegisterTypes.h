@@ -305,6 +305,10 @@ void registerTypes(Serializer &s)
 	s.template registerType<ChangeTactics>(262);
 	s.template registerType<CompositeUpdater>(263);
 	s.template registerType<BonusParameters>(264);
+	s.template registerType<LobbyCampaignAction>(265);
+	s.template registerType<LobbySetRoguelikeQuickDominance>(266);
+	s.template registerType<LobbySetRoguelikeAutoAdventure>(267);
+	s.template registerType<LobbySetRoguelikeBuiltInRule>(268);
 }
 
 VCMI_LIB_NAMESPACE_END

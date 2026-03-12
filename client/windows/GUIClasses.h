@@ -97,6 +97,7 @@ class CRecruitmentWindow : public CStatusbarWindow
 	void select(std::shared_ptr<CCreatureCard> card);
 	void buy();
 	void sliderMoved(int to);
+	TResources getRecruitCost(const CCreature * c) const;
 
 	void showAll(Canvas & to) override;
 public:
@@ -226,6 +227,8 @@ public:
 	void elementSelected();//call callback and close this window
 	void changeSelection(size_t which);
 	void keyPressed(EShortcut key) override;
+	/// Hide and disable the cancel/exit button (mandatory-selection popups).
+	void disableCancel();
 };
 
 class CTavernWindow : public CStatusbarWindow

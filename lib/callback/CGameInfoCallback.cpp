@@ -20,6 +20,7 @@
 #include "../mapObjects/MiscObjects.h"
 #include "../StartInfo.h"
 #include "../battle/BattleInfo.h"
+#include "../campaign/CampaignState.h"
 #include "../IGameSettings.h"
 #include "../spells/CSpellHandler.h"
 #include "../mapping/CMap.h"
@@ -183,7 +184,21 @@ int32_t CGameInfoCallback::getSpellCost(const spells::Spell * sp, const CGHeroIn
 		return casterBattle->battleGetSpellCost(sp, caster);
 
 	//if there is no battle
-	return caster->getSpellCost(sp);
+	int32_t cost = caster->getSpellCost(sp);
+
+	const auto * si = getStartInfo();
+	if(si && si->campState && si->campState->isRoguelikeCampaign())
+	{
+		const auto & camp = si->campState;
+		if((sp->getId() == SpellID(6) && camp->hasBuiltInRule(RoguelikeBuiltInRuleType::FLY_SPELL_LATE_NO_GROWTH))
+			|| (sp->getId() == SpellID(8) && camp->hasBuiltInRule(RoguelikeBuiltInRuleType::THIRD_MOVEMENT_DIMENSION_DOOR))
+			|| (sp->getId() == SpellID(9) && camp->hasBuiltInRule(RoguelikeBuiltInRuleType::PORTAL_ARMY_LOSS_TOWN_PORTAL)))
+		{
+			cost = std::max(1, cost / 3);
+		}
+	}
+
+	return cost;
 }
 
 int64_t CGameInfoCallback::estimateSpellDamage(const CSpell * sp, const CGHeroInstance * hero) const
@@ -291,6 +306,15 @@ bool CGameInfoCallback::getHeroInfo(const CGObjectInstance * hero, InfoAboutHero
 		if(nullptr != selectedHero)
 			if(selectedHero->hasVisions(hero, BonusCustomSubtype::visionsHeroes))
 				infoLevel = InfoAboutHero::EInfoLevel::DETAILED;
+	}
+
+	if(infoLevel == InfoAboutHero::EInfoLevel::BASIC)
+	{
+		const auto * si = gameState().getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign())
+			for(const auto & pb : si->campState->getPersistentBonuses())
+				if(pb.getType() == CampaignBonusType::REVEAL_AI_STATS)
+				{ infoLevel = InfoAboutHero::EInfoLevel::DETAILED; break; }
 	}
 
 	dest.initFromHero(h, infoLevel);
@@ -533,7 +557,20 @@ EBuildingState CGameInfoCallback::canBuildStructure( const CGTownInstance *t, Bu
 	if(!t->getTown()->buildings.count(ID))
 		return EBuildingState::BUILDING_ERROR;
 
-	const auto & building = t->getTown()->buildings.at(ID);
+	// Roguelike: City Hall and Capitol produce no income in captured (non-starting) towns.
+	// Show them as FORBIDDEN (gray panel) even when already built so the player is not
+	// misled into thinking they are contributing gold. This check precedes hasBuilt() so
+	// that already-built halls in captured towns also appear non-functional visually.
+	if(ID == BuildingID::CITY_HALL || ID == BuildingID::CAPITOL)
+	{
+		const auto * si = getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign())
+		{
+			const int32_t startID = si->campState->getRoguelikeStartingTownObjectID();
+			if(startID >= 0 && t->id.getNum() != startID)
+				return EBuildingState::FORBIDDEN;
+		}
+	}
 
 	if(t->hasBuilt(ID))	//already built
 		return EBuildingState::ALREADY_PRESENT;
@@ -560,8 +597,15 @@ EBuildingState CGameInfoCallback::canBuildStructure( const CGTownInstance *t, Bu
 		const PlayerState *ps = getPlayerState(t->tempOwner, false);
 		if(ps)
 		{
+			const auto * si = getStartInfo();
+			const bool isRoguelike = si && si->campState && si->campState->isRoguelikeCampaign();
+			const int32_t startID = isRoguelike ? si->campState->getRoguelikeStartingTownObjectID() : -1;
+
 			for(const CGTownInstance *town : ps->getTowns())
 			{
+				if(isRoguelike && startID >= 0 && town->id.getNum() != startID)
+					continue;
+
 				if(town->hasBuilt(BuildingID::CAPITOL))
 				{
 					return EBuildingState::HAVE_CAPITAL; //no more than one capitol
@@ -585,11 +629,50 @@ EBuildingState CGameInfoCallback::canBuildStructure( const CGTownInstance *t, Bu
 	if (!t->genBuildingRequirements(ID).test(buildTest))
 		return EBuildingState::PREREQUIRES;
 
-	if(t->built >= getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP))
-		return EBuildingState::CANT_BUILD_TODAY; //building limit
+	{
+		int buildCap = getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP);
 
-	//checking resources
-	if(!building->resources.canBeAfforded(getPlayerState(t->tempOwner)->resources))
+		// Roguelike: the player's starting town gets +1 build per day when the
+		// MAIN hero (carry-over draft hero) is garrisoned or visiting.
+		// If EXTRA_HERO_EXTRA_BUILD is active, the extra hero also grants +1 (stacks).
+		const auto * si = getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign())
+		{
+			const int32_t startID = si->campState->getRoguelikeStartingTownObjectID();
+			if(startID >= 0 && t->id.getNum() == startID)
+			{
+				const HeroTypeID mainHeroType = si->campState->getLockedHero();
+				auto isMainHero = [&](const CGHeroInstance * h) {
+					return h && mainHeroType.hasValue() && h->getHeroTypeID() == mainHeroType;
+				};
+				if(isMainHero(t->getGarrisonHero()) || isMainHero(t->getVisitingHero()))
+					buildCap += 1;
+
+				bool extraHeroExtraBuild = false;
+				for(const auto & b : si->campState->getPersistentBonuses())
+					if(b.getType() == CampaignBonusType::EXTRA_HERO_EXTRA_BUILD)
+					{ extraHeroExtraBuild = true; break; }
+				if(!extraHeroExtraBuild && si->campState->currentScenario().has_value())
+					for(const auto & b : si->campState->getBonuses(*si->campState->currentScenario()))
+						if(b.getType() == CampaignBonusType::EXTRA_HERO_EXTRA_BUILD)
+						{ extraHeroExtraBuild = true; break; }
+
+				if(extraHeroExtraBuild)
+				{
+					const auto * garrison = t->getGarrisonHero();
+					const auto * visiting = t->getVisitingHero();
+					if((garrison && !isMainHero(garrison)) || (visiting && !isMainHero(visiting)))
+						buildCap += 1;
+				}
+			}
+		}
+
+		if(t->built >= buildCap)
+			return EBuildingState::CANT_BUILD_TODAY;
+	}
+
+	//checking resources (uses getBuildingCost which applies roguelike discount if applicable)
+	if(!t->getBuildingCost(ID).canBeAfforded(getPlayerState(t->tempOwner)->resources))
 		return EBuildingState::NO_RESOURCES; //lack of res
 
 	return EBuildingState::ALLOWED;

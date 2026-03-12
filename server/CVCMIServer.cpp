@@ -168,7 +168,18 @@ void CVCMIServer::startDiscoveryListener()
 	if(!discoveryListener)
 		discoveryListener = getNetworkHandler().createServerDiscoveryListener(*this);
 
-	discoveryListener->start();
+	try
+	{
+		discoveryListener->start();
+	}
+	catch(const std::exception & e)
+	{
+		// The UDP discovery port may already be in use (e.g. a previous VCMI
+		// session did not release it in time).  Degrade gracefully: the game
+		// still runs normally; only LAN auto-discovery will be unavailable.
+		logNetwork->warn("Failed to start LAN discovery listener: %s — LAN discovery disabled.", e.what());
+		discoveryListener.reset();
+	}
 }
 
 void CVCMIServer::stopDiscoveryListener()
@@ -248,6 +259,9 @@ void CVCMIServer::prepareToRestart()
 		assert(si->campState->currentScenario().has_value());
 		campaignMap = si->campState->currentScenario().value_or(CampaignScenarioID(0));
 		campaignBonus = si->campState->getBonusID(campaignMap).value_or(-1);
+		campaignBonuses.clear();
+		for(const auto bonusId : si->campState->getBonusIDs(campaignMap))
+			campaignBonuses.push_back(bonusId);
 	}
 
 	for(auto activeConnection : activeConnections)
@@ -296,7 +310,67 @@ bool CVCMIServer::prepareToStartGame()
 			si->startTime = std::time(nullptr);
 			si->fileURI = mi->fileURI;
 			si->campState->setCurrentMap(campaignMap);
-			si->campState->setCurrentMapBonus(campaignBonus);
+			if(campaignBonuses.empty())
+				si->campState->setCurrentMapBonus(campaignBonus);
+			else
+			{
+				std::vector<ui8> selectedBonuses;
+				selectedBonuses.reserve(campaignBonuses.size());
+				for(const auto value : campaignBonuses)
+					selectedBonuses.push_back(static_cast<ui8>(value));
+				si->campState->setCurrentMapBonuses(selectedBonuses);
+			}
+			si->campState->recordScenarioDifficulty(campaignMap, si->difficulty);
+
+			if(si->campState->isRoguelikeCampaign())
+			{
+				// Default starter bonuses for a fresh roguelike run: 2% gold, 5% resource income.
+				// Guard with existence check instead of conqueredScenarios().empty() to
+				// prevent accumulation on ABANDON+retry of the first scenario.
+				bool hasIncomeGold = false;
+				bool hasIncomeWoodOre = false;
+				for(const auto & pb : si->campState->getPersistentBonuses())
+				{
+					if(pb.getType() == CampaignBonusType::INCOME_GOLD) hasIncomeGold = true;
+					if(pb.getType() == CampaignBonusType::INCOME_WOODORE) hasIncomeWoodOre = true;
+				}
+				if(!hasIncomeGold)
+					si->campState->addPersistentBonus(CampaignBonus(CampaignBonusIncomeGold{20}));   // 2% (deci-pct)
+				if(!hasIncomeWoodOre)
+					si->campState->addPersistentBonus(CampaignBonus(CampaignBonusIncomeWoodOre{50})); // 5% (deci-pct)
+
+				logGlobal->info("Roguelike campaign start: scenario=%d draftLocked=%d lockedFaction=%d lockedHero=%d",
+					campaignMap.getNum(),
+					si->campState->isDraftLocked() ? 1 : 0,
+					si->campState->getLockedFaction().getNum(),
+					si->campState->getLockedHero().getNum());
+
+				for(auto & playerInfo : si->playerInfos)
+				{
+					if(!playerInfo.second.isControlledByHuman())
+						continue;
+
+					logGlobal->info("Roguelike human before lock sync: player=%d castle=%d hero=%d",
+						playerInfo.first.getNum(),
+						playerInfo.second.castle.getNum(),
+						playerInfo.second.hero.getNum());
+
+					if(!si->campState->isDraftLocked())
+						si->campState->setDraftChoice(playerInfo.second.castle, playerInfo.second.hero);
+					else
+					{
+						playerInfo.second.castle = si->campState->getLockedFaction();
+						playerInfo.second.hero = si->campState->getLockedHero();
+					}
+
+					logGlobal->info("Roguelike human after lock sync: player=%d castle=%d hero=%d",
+						playerInfo.first.getNum(),
+						playerInfo.second.castle.getNum(),
+						playerInfo.second.hero.getNum());
+					break;
+				}
+			}
+
 			newGH->init(si.get(), progressTracking);	// may throw
 			started = true;
 			break;
@@ -853,11 +927,17 @@ void CVCMIServer::optionSetCastle(PlayerColor player, FactionID id)
 	PlayerSettings & s = si->playerInfos[player];
 	FactionID & cur = s.castle;
 	auto & allowed = getPlayerInfo(player).allowedFactions;
+	const bool roguelikeCampaignDraft = si && si->mode == EStartMode::CAMPAIGN && si->campState && si->campState->isRoguelikeCampaign();
 
 	if(cur == FactionID::NONE) //no change
 		return;
 
-	if(allowed.find(id) == allowed.end() && id != FactionID::RANDOM) // valid id
+	// Keep baseline faction validation in all modes to avoid invalid town IDs (e.g. NONE).
+	if(id != FactionID::RANDOM && !id.isValid())
+		return;
+
+	// Roguelike draft can choose from global faction pool, not just current map header suggestions.
+	if(!roguelikeCampaignDraft && allowed.find(id) == allowed.end() && id != FactionID::RANDOM)
 		return;
 
 	cur = static_cast<FactionID>(id);
@@ -873,22 +953,57 @@ void CVCMIServer::optionSetCastle(PlayerColor player, FactionID id)
 void CVCMIServer::setCampaignMap(CampaignScenarioID mapId)
 {
 	campaignMap = mapId;
+	si->campState->setCurrentMap(mapId);
 	si->difficulty = si->campState->scenario(mapId).difficulty;
+	if(auto previousScenario = si->campState->lastScenario())
+	{
+		if(auto previousDifficulty = si->campState->getScenarioDifficulty(*previousScenario))
+			si->difficulty = *previousDifficulty;
+	}
 	campaignBonus = -1;
+	campaignBonuses.clear();
 	updateStartInfoOnMapChange(si->campState->getMapInfo(mapId));
+
+	if(si->campState->isDraftLocked())
+	{
+		for(auto & playerInfo : si->playerInfos)
+		{
+			if(!playerInfo.second.isControlledByHuman())
+				continue;
+			playerInfo.second.castle = si->campState->getLockedFaction();
+			playerInfo.second.hero = si->campState->getLockedHero();
+			break;
+		}
+	}
 }
 
 void CVCMIServer::setCampaignBonus(int bonusId)
 {
-	campaignBonus = bonusId;
+	setCampaignBonuses({bonusId});
+}
+
+void CVCMIServer::setCampaignBonuses(const std::vector<int> & bonusIds)
+{
+	campaignBonuses = bonusIds;
+	campaignBonus = bonusIds.empty() ? -1 : bonusIds.front();
 
 	const CampaignScenario & scenario = si->campState->scenario(campaignMap);
-	const CampaignBonus & bonus = scenario.travelOptions.bonusesToChoose.at(bonusId);
-	if(bonus.getType() == CampaignBonusType::HERO || bonus.getType() == CampaignBonusType::HEROES_FROM_PREVIOUS_SCENARIO)
+	std::optional<CampaignBonus> selectedHeroBonus;
+	for(const auto bonusId : bonusIds)
 	{
-		PlayerColor startingPlayer = bonus.getType() == CampaignBonusType::HERO ?
-			bonus.getValue<CampaignBonusStartingHero>().startingPlayer :
-			bonus.getValue<CampaignBonusHeroesFromScenario>().startingPlayer;
+		if (bonusId < 0 || bonusId >= scenario.travelOptions.bonusesToChoose.size())
+			continue;
+
+		const auto & bonus = scenario.travelOptions.bonusesToChoose.at(bonusId);
+		if(bonus.getType() == CampaignBonusType::HERO || bonus.getType() == CampaignBonusType::HEROES_FROM_PREVIOUS_SCENARIO)
+			selectedHeroBonus = bonus;
+	}
+
+	if(selectedHeroBonus)
+	{
+		PlayerColor startingPlayer = selectedHeroBonus->getType() == CampaignBonusType::HERO ?
+			selectedHeroBonus->getValue<CampaignBonusStartingHero>().startingPlayer :
+			selectedHeroBonus->getValue<CampaignBonusHeroesFromScenario>().startingPlayer;
 
 		for(auto & elem : si->playerInfos)
 		{
@@ -1014,6 +1129,10 @@ bool CVCMIServer::canUseThisHero(PlayerColor player, HeroTypeID ID)
 
 	if (vstd::contains(getUsedHeroes(), ID))
 		return false;
+
+	const bool roguelikeCampaignDraft = si && si->mode == EStartMode::CAMPAIGN && si->campState && si->campState->isRoguelikeCampaign();
+	if(roguelikeCampaignDraft)
+		return true;
 
 	if (!mi->mapHeader->allowedHeroes.count(ID))
 		return false;

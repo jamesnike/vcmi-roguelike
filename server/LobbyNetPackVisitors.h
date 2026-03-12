@@ -40,6 +40,7 @@ public:
 	void visitLobbyClientConnected(LobbyClientConnected & pack) override;
 	void visitLobbyClientDisconnected(LobbyClientDisconnected & pack) override;
 	void visitLobbyRestartGame(LobbyRestartGame & pack) override;
+	void visitLobbyCampaignAction(LobbyCampaignAction & pack) override;
 	void visitLobbyPrepareStartGame(LobbyPrepareStartGame & pack) override;
 	void visitLobbyStartGame(LobbyStartGame & pack) override;
 	void visitLobbyChangeHost(LobbyChangeHost & pack) override;
@@ -67,6 +68,7 @@ public:
 	void visitLobbyClientConnected(LobbyClientConnected & pack) override;
 	void visitLobbyClientDisconnected(LobbyClientDisconnected & pack) override;
 	void visitLobbyRestartGame(LobbyRestartGame & pack) override;
+	void visitLobbyCampaignAction(LobbyCampaignAction & pack) override;
 	void visitLobbyStartGame(LobbyStartGame & pack) override;
 	void visitLobbyChangeHost(LobbyChangeHost & pack) override;
 };
@@ -99,6 +101,7 @@ public:
 	void visitLobbySetCampaignMap(LobbySetCampaignMap & pack) override;
 	void visitLobbySetCampaignBonus(LobbySetCampaignBonus & pack) override;
 	void visitLobbyRestartGame(LobbyRestartGame & pack) override;
+	void visitLobbyCampaignAction(LobbyCampaignAction & pack) override;
 	void visitLobbyStartGame(LobbyStartGame & pack) override;
 	void visitLobbyChangeHost(LobbyChangeHost & pack) override;
 	void visitLobbyChangePlayerOption(LobbyChangePlayerOption & pack) override;
@@ -109,6 +112,9 @@ public:
 	void visitLobbySetExtraOptions(LobbySetExtraOptions & pack) override;
 	void visitLobbySetSimturns(LobbySetSimturns & pack) override;
 	void visitLobbySetDifficulty(LobbySetDifficulty & pack) override;
+	void visitLobbySetRoguelikeQuickDominance(LobbySetRoguelikeQuickDominance & pack) override;
+	void visitLobbySetRoguelikeAutoAdventure(LobbySetRoguelikeAutoAdventure & pack) override;
+	void visitLobbySetRoguelikeBuiltInRule(LobbySetRoguelikeBuiltInRule & pack) override;
 	void visitLobbyForceSetPlayer(LobbyForceSetPlayer & pack) override;
 	void visitLobbyPvPAction(LobbyPvPAction & pack) override;
 	void visitLobbyDelete(LobbyDelete & pack) override;

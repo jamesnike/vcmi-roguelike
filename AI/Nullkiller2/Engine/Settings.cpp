@@ -23,8 +23,9 @@
 
 namespace NK2AI
 {
-	Settings::Settings(int difficultyLevel):
+	Settings::Settings(int difficultyLevel, bool isRoguelike):
 		maxRoamingHeroes(8),
+		heroKillTurnLimit(0),
 		maxRoamingHeroesPerTown(0),
 		mainHeroTurnDistanceLimit(10),
 		scoutHeroTurnDistanceLimit(5),
@@ -33,6 +34,8 @@ namespace NK2AI
 		retreatThresholdRelative(0.3),
 		retreatThresholdAbsolute(10000),
 		safeAttackRatio(1.1),
+		safeAttackRatioVsAI(1.3),
+		maxArmyLossTargetVsAI(0.5),
 		maxPass(10),
 		maxPriorityPass(10),
 		pathfinderBucketsCount(1),
@@ -45,7 +48,10 @@ namespace NK2AI
 		useFuzzy(false)
 	{
 		const std::string & difficultyName = GameConstants::DIFFICULTY_NAMES[difficultyLevel];
-		const JsonNode & rootNode = JsonUtils::assembleFromFiles("config/ai/nk2ai/nk2ai-settings");
+		const std::string configFile = isRoguelike
+			? "config/ai/nk2ai/nk2ai-roguelike-settings"
+			: "config/ai/nk2ai/nk2ai-settings";
+		const JsonNode & rootNode = JsonUtils::assembleFromFiles(configFile);
 		const JsonNode & node = rootNode[difficultyName];
 
 		maxRoamingHeroes = node["maxRoamingHeroes"].Integer();
@@ -61,6 +67,9 @@ namespace NK2AI
 		retreatThresholdAbsolute = node["retreatThresholdAbsolute"].Float();
 		maxArmyLossTarget = node["maxArmyLossTarget"].Float();
 		safeAttackRatio = node["safeAttackRatio"].Float();
+		safeAttackRatioVsAI = node["safeAttackRatioVsAI"].isNull() ? safeAttackRatio + 0.2f : node["safeAttackRatioVsAI"].Float();
+		maxArmyLossTargetVsAI = node["maxArmyLossTargetVsAI"].isNull() ? maxArmyLossTarget * 0.8f : node["maxArmyLossTargetVsAI"].Float();
+		heroKillTurnLimit = static_cast<int>(node["heroKillTurnLimit"].Integer());
 		allowObjectGraph = node["allowObjectGraph"].Bool();
 		updateHitmapOnTileReveal = node["updateHitmapOnTileReveal"].Bool();
 		openMap = node["openMap"].Bool();

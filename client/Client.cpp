@@ -171,9 +171,15 @@ void CClient::finishGameplay()
 {
 	waitingRequest.requestTermination();
 
-	//suggest interfaces to finish their stuff (AI should interrupt any bg working threads)
-	for(auto & i : playerint)
-		i.second->finish();
+	// Release interfaceMutex while waiting for AI tasks to finish so that the
+	// main thread can keep running (e.g. updating the loading-screen animation).
+	// The network thread (ASIO) is single-threaded: it cannot receive new packets
+	// while it is blocked in this call, so releasing the lock here is safe.
+	{
+		auto unlockInterface = vstd::makeUnlockGuard(ENGINE->interfaceMutex);
+		for(auto & i : playerint)
+			i.second->finish();
+	}
 }
 
 void CClient::endGame()
@@ -264,7 +270,15 @@ void CClient::initPlayerInterfaces()
 
 				auto AiToGive = aiNameForPlayer(playerInfo.second, false, alliedToHuman);
 				logNetwork->info("Player %s will be lead by %s", color.toString(), AiToGive);
-				installNewPlayerInterface(CDynLibHandler::getNewAI(AiToGive), color);
+				try
+				{
+					installNewPlayerInterface(CDynLibHandler::getNewAI(AiToGive), color);
+				}
+				catch(const std::exception & e)
+				{
+					logGlobal->error("Failed to load adventure AI '%s' for player %s: %s. Falling back to EmptyAI.", AiToGive, color.toString(), e.what());
+					installNewPlayerInterface(CDynLibHandler::getNewAI("EmptyAI"), color);
+				}
 			}
 			else
 			{
@@ -287,7 +301,22 @@ void CClient::initPlayerInterfaces()
 	}
 
 	if(GAME->server().getAllClientPlayers(GAME->server().logicConnection->connectionID).count(PlayerColor::NEUTRAL))
-		installNewBattleInterface(CDynLibHandler::getNewBattleAI(settings["ai"]["combatNeutralAI"].String()), PlayerColor::NEUTRAL);
+	{
+		auto neutralAI = settings["ai"]["combatNeutralAI"].String();
+		try
+		{
+			installNewBattleInterface(CDynLibHandler::getNewBattleAI(neutralAI), PlayerColor::NEUTRAL);
+		}
+		catch(const std::exception & e)
+		{
+			logGlobal->error("Failed to load neutral battle AI '%s': %s. Falling back to Nullkiller2.", neutralAI, e.what());
+			auto fallbackAdventureAI = CDynLibHandler::getNewAI("Nullkiller2");
+			auto fallbackBattleAI = std::dynamic_pointer_cast<CBattleGameInterface>(fallbackAdventureAI);
+			if(!fallbackBattleAI)
+				throw std::runtime_error("Nullkiller2 does not provide battle AI interface");
+			installNewBattleInterface(fallbackBattleAI, PlayerColor::NEUTRAL);
+		}
+	}
 
 	logNetwork->trace("Initialized player interfaces %d ms", GAME->server().th->getDiff());
 }

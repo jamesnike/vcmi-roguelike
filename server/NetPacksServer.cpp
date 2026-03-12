@@ -19,6 +19,7 @@
 #include "queries/MapQueries.h"
 
 #include "../lib/CPlayerState.h"
+#include "../lib/campaign/CampaignState.h"
 #include "../lib/mapObjects/CGTownInstance.h"
 #include "../lib/mapObjects/CGHeroInstance.h"
 #include "../lib/gameState/CGameState.h"
@@ -29,6 +30,14 @@
 
 void ApplyGhNetPackVisitor::visitSaveGame(SaveGame & pack)
 {
+	const bool isAutosave = pack.fname.find("Saves/Autosave") != std::string::npos;
+	if (!isAutosave && gh.gs->getStartInfo()->campState && gh.gs->getStartInfo()->campState->isRoguelikeCampaign())
+	{
+		logGlobal->warn("Manual save blocked for roguelike campaign mode");
+		result = true; // not an error — silently discard
+		return;
+	}
+
 	gh.save(pack.fname, pack.notifySuccess ? pack.player : PlayerColor::CANNOT_DETERMINE);
 	logGlobal->info("Game has been saved as %s", pack.fname);
 	result = true;

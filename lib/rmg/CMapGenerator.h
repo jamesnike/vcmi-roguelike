@@ -100,6 +100,7 @@ private:
 	void addHeaderInfo();
 	void genZones();
 	void fillZones();
+	void verifyConnectivity() const;
 };
 
 VCMI_LIB_NAMESPACE_END

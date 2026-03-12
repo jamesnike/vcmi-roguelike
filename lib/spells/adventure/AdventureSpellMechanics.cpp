@@ -25,8 +25,32 @@
 #include "../../mapObjects/CGHeroInstance.h"
 #include "../../networkPacks/PacksForClient.h"
 #include "../../callback/IGameInfoCallback.h"
+#include "../../StartInfo.h"
+#include "../../campaign/CampaignState.h"
 
 VCMI_LIB_NAMESPACE_BEGIN
+
+static int32_t applyRoguelikeCostReduction(int32_t baseCost, SpellID spellId, const IGameInfoCallback * cb)
+{
+	if(!cb)
+		return baseCost;
+	const auto * si = cb->getStartInfo();
+	if(!si || !si->campState || !si->campState->isRoguelikeCampaign())
+		return baseCost;
+
+	const auto & camp = si->campState;
+
+	if(spellId == SpellID(6) && camp->hasBuiltInRule(RoguelikeBuiltInRuleType::FLY_SPELL_LATE_NO_GROWTH))
+		return std::max(1, baseCost / 3);
+
+	if(spellId == SpellID(8) && camp->hasBuiltInRule(RoguelikeBuiltInRuleType::THIRD_MOVEMENT_DIMENSION_DOOR))
+		return std::max(1, baseCost / 3);
+
+	if(spellId == SpellID(9) && camp->hasBuiltInRule(RoguelikeBuiltInRuleType::PORTAL_ARMY_LOSS_TOWN_PORTAL))
+		return std::max(1, baseCost / 3);
+
+	return baseCost;
+}
 
 std::unique_ptr<IAdventureSpellEffect> AdventureSpellMechanics::createAdventureEffect(const CSpell * s, const JsonNode & node)
 {
@@ -106,7 +130,7 @@ bool AdventureSpellMechanics::canBeCast(spells::Problem & problem, const IGameIn
 			return false;
 
 		const auto level = heroCaster->getSpellSchoolLevel(owner);
-		const auto cost = owner->getCost(level);
+		const auto cost = applyRoguelikeCostReduction(owner->getCost(level), owner->id, cb);
 
 		if(!heroCaster->canCastThisSpell(owner))
 			return false;
@@ -174,7 +198,7 @@ void AdventureSpellMechanics::giveBonuses(SpellCastEnvironment * env, const Adve
 void AdventureSpellMechanics::performCast(SpellCastEnvironment * env, const AdventureSpellCastParameters & parameters) const
 {
 	const auto level = parameters.caster->getSpellSchoolLevel(owner);
-	const auto cost = owner->getCost(level);
+	const auto cost = applyRoguelikeCostReduction(owner->getCost(level), owner->id, env->getCb());
 
 	AdvmapSpellCast asc;
 	asc.casterID = ObjectInstanceID(parameters.caster->getCasterUnitId());

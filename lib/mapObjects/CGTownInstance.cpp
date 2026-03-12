@@ -27,6 +27,7 @@
 #include "../CPlayerState.h"
 #include "../StartInfo.h"
 #include "../TerrainHandler.h"
+#include "../campaign/CampaignState.h"
 #include "../callback/IGameInfoCallback.h"
 #include "../callback/IGameEventCallback.h"
 #include "../callback/IGameRandomizer.h"
@@ -404,36 +405,45 @@ void CGTownInstance::initializeConfigurableBuildings(IGameRandomizer & gameRando
 	}
 }
 
+DamageRange CGTownInstance::applyWallDamageRule(DamageRange base) const
+{
+	const auto * si = cb->getStartInfo();
+	if(!si || !si->campState || !si->campState->isRoguelikeCampaign())
+		return base;
+
+	auto scen = si->campState->currentScenario();
+	if(!scen)
+		return base;
+
+	const auto & rules = si->campState->getStageRules(*scen);
+	bool hasRule = std::find(rules.begin(), rules.end(),
+		RoguelikeStageRuleType::WALL_DAMAGE_ASYMMETRY) != rules.end();
+	if(!hasRule)
+		return base;
+
+	return { base.min / 2, base.max / 2 };
+}
+
 DamageRange CGTownInstance::getTowerDamageRange() const
 {
 	// http://heroes.thelazy.net/wiki/Arrow_tower
-	// base damage, irregardless of town level
 	static constexpr int baseDamage = 6;
-	// extra damage, for each building in town
 	static constexpr int extraDamage = 1;
 
 	const int minDamage = baseDamage + extraDamage * getTownLevel();
 
-	return {
-		minDamage,
-		minDamage * 2
-	};
+	return applyWallDamageRule({ minDamage, minDamage * 2 });
 }
 
 DamageRange CGTownInstance::getKeepDamageRange() const
 {
 	// http://heroes.thelazy.net/wiki/Arrow_tower
-	// base damage, irregardless of town level
 	static constexpr int baseDamage = 10;
-	// extra damage, for each building in town
 	static constexpr int extraDamage = 2;
 
 	const int minDamage = baseDamage + extraDamage * getTownLevel();
 
-	return {
-		minDamage,
-		minDamage * 2
-	};
+	return applyWallDamageRule({ minDamage, minDamage * 2 });
 }
 
 FactionID CGTownInstance::randomizeFaction(vstd::RNG & rand)
@@ -944,14 +954,147 @@ std::set<BuildingID> CGTownInstance::getBuildings() const
 
 TResources CGTownInstance::getBuildingCost(const BuildingID & buildingID) const
 {
-	if (vstd::contains(getTown()->buildings, buildingID))
-		return getTown()->buildings.at(buildingID)->resources;
-	else
+	if (!vstd::contains(getTown()->buildings, buildingID))
 	{
 		logGlobal->error("Town %s at %s has no possible building %d!", getNameTranslated(), anchorPos().toString(), buildingID.toEnum());
 		return TResources();
 	}
 
+	TResources base = getTown()->buildings.at(buildingID)->resources;
+
+	// Roguelike: 20% cost reduction per qualifying hero stationed in the starting town.
+	// The main hero always qualifies. An extra hero qualifies only if the player has
+	// the EXTRA_HERO_BUILD persistent bonus.  Effects stack (2 heroes → 40% off).
+	const auto * si = cb->getStartInfo();
+	if(si && si->campState && si->campState->isRoguelikeCampaign())
+	{
+		const int32_t startID = si->campState->getRoguelikeStartingTownObjectID();
+		if(startID >= 0 && id.getNum() == startID)
+		{
+			int discountHeroes = 0;
+			const auto * garrison = getGarrisonHero();
+			const auto * visiting = getVisitingHero();
+
+			// Check if EXTRA_HERO_BUILD is active (enables extra hero discount).
+			bool extraHeroBuild = false;
+			for(const auto & b : si->campState->getPersistentBonuses())
+				if(b.getType() == CampaignBonusType::EXTRA_HERO_BUILD)
+				{ extraHeroBuild = true; break; }
+			if(!extraHeroBuild && si->campState->currentScenario().has_value())
+				for(const auto & b : si->campState->getBonuses(*si->campState->currentScenario()))
+					if(b.getType() == CampaignBonusType::EXTRA_HERO_BUILD)
+					{ extraHeroBuild = true; break; }
+
+			// Identify which hero is the "main" hero (locked draft hero).
+			const HeroTypeID mainHeroType = si->campState->getLockedHero();
+
+			auto isMainHero = [&](const CGHeroInstance * h) -> bool
+			{
+				return h && mainHeroType.hasValue() && h->getHeroTypeID() == mainHeroType;
+			};
+
+			if(garrison && isMainHero(garrison)) ++discountHeroes;
+			if(visiting && isMainHero(visiting)) ++discountHeroes;
+			if(extraHeroBuild)
+			{
+				if(garrison && !isMainHero(garrison)) ++discountHeroes;
+				if(visiting && !isMainHero(visiting)) ++discountHeroes;
+			}
+
+			if(discountHeroes > 0)
+			{
+				const double multiplier = std::max(0.0, 1.0 - discountHeroes * 0.20);
+				for(GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
+					base[r] = static_cast<int>(std::ceil(base[r] * multiplier));
+			}
+		}
+
+		if(si->campState->currentScenario().has_value())
+		{
+			const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
+			if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::BUILDING_COST_DOUBLED) != rules.end())
+			{
+				base[EGameResID::GOLD] *= 2;
+			}
+		}
+	}
+
+	return base;
+}
+
+ResourceSet CGTownInstance::getCreatureRecruitCost(const CCreature * c) const
+{
+	if(!c) return {};
+	TResources base = c->getFullRecruitCost();
+
+	const auto * si = cb->getStartInfo();
+	if(si && si->campState && si->campState->isRoguelikeCampaign())
+	{
+		const int32_t startID = si->campState->getRoguelikeStartingTownObjectID();
+		if(startID >= 0 && id.getNum() == startID)
+		{
+			int discountHeroes = 0;
+			const auto * garrison = getGarrisonHero();
+			const auto * visiting = getVisitingHero();
+
+			bool extraHeroRecruitDiscount = false;
+			for(const auto & b : si->campState->getPersistentBonuses())
+				if(b.getType() == CampaignBonusType::EXTRA_HERO_RECRUIT_DISCOUNT)
+				{ extraHeroRecruitDiscount = true; break; }
+			if(!extraHeroRecruitDiscount && si->campState->currentScenario().has_value())
+				for(const auto & b : si->campState->getBonuses(*si->campState->currentScenario()))
+					if(b.getType() == CampaignBonusType::EXTRA_HERO_RECRUIT_DISCOUNT)
+					{ extraHeroRecruitDiscount = true; break; }
+
+			const HeroTypeID mainHeroType = si->campState->getLockedHero();
+			auto isMain = [&](const CGHeroInstance * h) {
+				return h && mainHeroType.hasValue() && h->getHeroTypeID() == mainHeroType;
+			};
+
+			if(garrison && isMain(garrison)) ++discountHeroes;
+			if(visiting && isMain(visiting)) ++discountHeroes;
+			if(extraHeroRecruitDiscount)
+			{
+				if(garrison && !isMain(garrison)) ++discountHeroes;
+				if(visiting && !isMain(visiting)) ++discountHeroes;
+			}
+
+			if(discountHeroes > 0)
+			{
+				const double multiplier = std::max(0.0, 1.0 - discountHeroes * 0.10);
+				for(GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
+					base[r] = static_cast<int>(std::ceil(base[r] * multiplier));
+			}
+		}
+
+		if(si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::BUILDING_COST_RECRUITMENT)
+			&& getOwner().isValidPlayer())
+		{
+			const auto * ownerPS = cb->getPlayerState(getOwner());
+			if(ownerPS && ownerPS->isHuman())
+			{
+				int buildCount = 0;
+				const int32_t startID = si->campState->getRoguelikeStartingTownObjectID();
+				if(startID >= 0)
+				{
+					for(const auto * psTown : ownerPS->getTowns())
+					{
+						if(psTown->id.getNum() == startID)
+						{
+							buildCount = static_cast<int>(psTown->getBuildings().size());
+							break;
+						}
+					}
+				}
+				double costPct = std::min(100.0, 5.0 + buildCount * 12.0);
+				logGlobal->info("BUILDING_COST_RECRUITMENT (client): startID=%d buildCount=%d costPct=%.1f thisID=%d",
+					startID, buildCount, costPct, id.getNum());
+				for(GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
+					base[r] = static_cast<int>(std::ceil(base[r] * costPct / 100.0));
+			}
+		}
+	}
+	return base;
 }
 
 CBuilding::TRequired CGTownInstance::genBuildingRequirements(const BuildingID & buildID, bool deep) const

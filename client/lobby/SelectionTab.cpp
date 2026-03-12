@@ -1014,33 +1014,51 @@ void SelectionTab::handleUnsupportedSavegames(const std::vector<ResourcePath> & 
 void SelectionTab::parseCampaigns(const std::unordered_set<ResourcePath> & files)
 {
 	allItems.reserve(files.size());
-	for(auto & file : files)
-	{
+	logGlobal->info("Campaign parse start: fileCount=%d", static_cast<int>(files.size()));
+
+	auto appendCampaign = [this](const std::string & campaignFile, bool alwaysShow) {
 		try
 		{
+			logGlobal->trace("Campaign parse candidate: file=%s alwaysShow=%d", campaignFile, alwaysShow ? 1 : 0);
 			auto info = std::make_shared<ElementInfo>();
-			info->fileURI = file.getOriginalName();
+			info->fileURI = campaignFile;
 			info->campaignInit();
 			info->name = info->getNameForList();
 
 			if(info->campaign)
 			{
-				// skip campaigns organized in sets
+				// skip campaigns organized in sets, unless explicitly requested
 				bool foundInSet = false;
 				for (auto const & set : campaignSets.Struct())
 					for (auto const & item : set.second["items"].Vector())
-						if(file.getName() == ResourcePath(item["file"].String()).getName())
+						if(ResourcePath(campaignFile).getName() == ResourcePath(item["file"].String()).getName())
 							foundInSet = true;
 
-				if(!foundInSet || !enableUiEnhancements)
+				if(alwaysShow || !foundInSet || !enableUiEnhancements)
+				{
+					logGlobal->trace("Campaign parse accepted: file=%s name=%s", campaignFile, info->name);
 					allItems.push_back(info);
+				}
+				else
+				{
+					logGlobal->trace("Campaign parse skipped due to set filtering: file=%s", campaignFile);
+				}
 			}
 		}
 		catch(const std::exception & e)
 		{
-			logGlobal->error("Error: Failed to process campaign %s: %s", file.getName(), e.what());
+			logGlobal->error("Error: Failed to process campaign %s: %s", campaignFile, e.what());
 		}
+	};
+
+	for(auto & file : files)
+	{
+		appendCampaign(file.getOriginalName(), false);
 	}
+
+	// Synthetic engine-side campaign should always be visible in "custom" list
+	appendCampaign("virtual:roguelike20", true);
+	logGlobal->info("Campaign parse done: listedCount=%d", static_cast<int>(allItems.size()));
 }
 
 std::unordered_set<ResourcePath> SelectionTab::getFiles(std::string dirURI, EResType resType)

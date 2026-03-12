@@ -640,6 +640,9 @@ void MapRendererOverlay::renderTile(IMapRendererContext & context, Canvas & targ
 
 	if (context.showSpellRange(coordinates))
 		target.draw(imageSpellRange, Point(0,0));
+
+	if (context.showEnemyReachable(coordinates))
+		target.draw(imageSpellRange, Point(0,0));
 }
 
 uint8_t MapRendererOverlay::checksum(IMapRendererContext & context, const int3 & coordinates)
@@ -660,6 +663,9 @@ uint8_t MapRendererOverlay::checksum(IMapRendererContext & context, const int3 &
 
 	if (context.showInvisible())
 		result += 16;
+
+	if (context.showEnemyReachable(coordinates))
+		result += 32;
 
 	return result;
 }

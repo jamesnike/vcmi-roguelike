@@ -78,6 +78,16 @@ void CMapInfo::saveInit(const ResourcePath & file)
 
 void CMapInfo::campaignInit()
 {
+	if(boost::istarts_with(fileURI, "virtual:"))
+	{
+		originalFileURI = fileURI;
+		fullFileURI = fileURI;
+		campaign = CampaignHandler::getHeader(fileURI);
+		lastWrite = 0;
+		date.clear();
+		return;
+	}
+
 	ResourcePath resource = ResourcePath(fileURI, EResType::CAMPAIGN);
 	originalFileURI = resource.getOriginalName();
 	fullFileURI = CResourceHandler::get()->getFullFileURI(resource);

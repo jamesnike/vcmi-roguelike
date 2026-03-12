@@ -20,6 +20,7 @@ struct CampaignTravel;
 class CGHeroInstance;
 class CGameState;
 class CMap;
+class IGameRandomizer;
 
 namespace vstd
 {
@@ -49,6 +50,7 @@ class CGameStateCampaign : public Serializeable
 	void generateCampaignHeroesToReplace();
 
 	std::optional<CampaignBonus> currentBonus() const;
+	std::vector<CampaignBonus> currentBonuses() const;
 
 	/// Trims hero parameters that should not transfer between scenarios according to travelOptions flags
 	void trimCrossoverHeroesParameters(vstd::RNG & randomGenerator, const CampaignTravel & travelOptions);
@@ -57,6 +59,7 @@ class CGameStateCampaign : public Serializeable
 	void transferMissingArtifacts(const CampaignTravel & travelOptions);
 
 	void giveCampaignBonusToHero(CGHeroInstance * hero);
+	void giveCampaignBonusToHero(const CampaignBonus & bonus, CGHeroInstance * hero);
 
 public:
 	CGameStateCampaign();
@@ -65,8 +68,13 @@ public:
 
 	void placeCampaignHeroes(vstd::RNG & randomGenerator);
 	void initStartingResources();
-	void initHeroes();
+	void initHeroes(IGameRandomizer & gameRandomizer);
+	void recordRoguelikeFixedHeroArmy();
 	void initTowns();
+	void applyTownCreatures();
+	void applyRoguelikeStageRules();
+	void applyRoguelikeBuiltInRule();
+	void applyRoguelikeBossBuffs();
 
 	bool playerHasStartingHero(PlayerColor player) const;
 	std::unique_ptr<CMap> getCurrentMap();

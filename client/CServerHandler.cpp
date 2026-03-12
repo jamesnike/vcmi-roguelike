@@ -57,7 +57,9 @@
 #include "../lib/mapObjects/MiscObjects.h"
 #include "../lib/modding/ModIncompatibility.h"
 #include "../lib/rmg/CMapGenOptions.h"
+#include "../lib/serializer/CSaveFile.h"
 #include "../lib/serializer/GameConnection.h"
+#include "../lib/filesystem/Filesystem.h"
 #include "../lib/UnlockGuard.h"
 
 #include <boost/uuid/uuid.hpp>
@@ -435,6 +437,23 @@ void CServerHandler::setCampaignBonus(int bonusId) const
 	sendLobbyPack(lscb);
 }
 
+void CServerHandler::setCampaignBonuses(const std::vector<int> & bonusIds,
+	const std::map<int, HeroTypeID> & extraHeroFixedChoiceByIndex,
+	const std::map<int, CreatureID> & extraCreatureChoiceByIndex,
+	const std::map<int, int32_t> & extraTierChoiceByIndex) const
+{
+	if(getState() == EClientState::GAMEPLAY) // FIXME: UI shouldn't sent commands in first place
+		return;
+
+	LobbySetCampaignBonus lscb;
+	lscb.bonusId = bonusIds.empty() ? -1 : bonusIds.front();
+	lscb.bonusIds = bonusIds;
+	lscb.extraHeroFixedChoiceByIndex = extraHeroFixedChoiceByIndex;
+	lscb.extraCreatureChoiceByIndex = extraCreatureChoiceByIndex;
+	lscb.extraTierChoiceByIndex = extraTierChoiceByIndex;
+	sendLobbyPack(lscb);
+}
+
 void CServerHandler::setBattleOnlyModeStartInfo(std::shared_ptr<BattleOnlyModeStartInfo> startInfo) const
 {
 	LobbySetBattleOnlyModeStartInfo lsbomsui;
@@ -487,6 +506,27 @@ void CServerHandler::setDifficulty(int to) const
 	LobbySetDifficulty lsd;
 	lsd.difficulty = to;
 	sendLobbyPack(lsd);
+}
+
+void CServerHandler::setRoguelikeQuickDominance(bool enabled) const
+{
+	LobbySetRoguelikeQuickDominance pack;
+	pack.enabled = enabled;
+	sendLobbyPack(pack);
+}
+
+void CServerHandler::setRoguelikeAutoAdventure(bool enabled) const
+{
+	LobbySetRoguelikeAutoAdventure pack;
+	pack.enabled = enabled;
+	sendLobbyPack(pack);
+}
+
+void CServerHandler::setRoguelikeBuiltInRule(uint8_t ruleIndex) const
+{
+	LobbySetRoguelikeBuiltInRule pack;
+	pack.ruleIndex = ruleIndex;
+	sendLobbyPack(pack);
 }
 
 void CServerHandler::setSimturnsInfo(const SimturnsInfo & info) const
@@ -568,6 +608,71 @@ void CServerHandler::sendRestartGame() const
 	
 	LobbyRestartGame endGame;
 	sendLobbyPack(endGame);
+}
+
+void CServerHandler::sendRefreshRoguelikeBonuses() const
+{
+	LobbyCampaignAction action;
+	action.action = LobbyCampaignAction::EAction::REFRESH_BONUSES;
+	sendLobbyPack(action);
+}
+
+void CServerHandler::sendRemovePersistentBonus(int bonusIndex) const
+{
+	LobbyCampaignAction action;
+	action.action = LobbyCampaignAction::EAction::REMOVE_PERSISTENT_BONUS;
+	action.bonusIndex = bonusIndex;
+	sendLobbyPack(action);
+}
+
+void CServerHandler::sendArmyOverflowResolution(const std::vector<int> & removals, const std::vector<CreatureID> & exclusions) const
+{
+	LobbyCampaignAction action;
+	action.action = LobbyCampaignAction::EAction::APPLY_ARMY_OVERFLOW_RESOLUTION;
+	action.removeBonusIndices = removals;
+	action.excludeCreatures = exclusions;
+	sendLobbyPack(action);
+}
+
+void CServerHandler::sendAbandonCampaignStage() const
+{
+	if(si->campState && !si->campState->getLoadingBackground().empty())
+		ENGINE->windows().createAndPushWindow<CLoadingScreen>(si->campState->getLoadingBackground());
+	else
+		ENGINE->windows().createAndPushWindow<CLoadingScreen>();
+
+	LobbyCampaignAction action;
+	action.action = LobbyCampaignAction::EAction::ABANDON_STAGE;
+	sendLobbyPack(action);
+}
+
+void CServerHandler::sendCompleteCampaignStageDev() const
+{
+	LobbyCampaignAction action;
+	action.action = LobbyCampaignAction::EAction::COMPLETE_STAGE_DEV;
+	sendLobbyPack(action);
+}
+
+void CServerHandler::sendAutoAdventure(const std::vector<int> & bonusIds, bool fallbackToManual, bool forceDefeat) const
+{
+	LobbyCampaignAction action;
+	action.action = LobbyCampaignAction::EAction::AUTO_ADVENTURE;
+	action.autoAdventureBonusIds = bonusIds;
+	action.autoAdventureFallbackToManual = fallbackToManual;
+	action.autoAdventureForceDefeat = forceDefeat;
+	sendLobbyPack(action);
+}
+
+void CServerHandler::sendAutoAdventureInGame() const
+{
+	if(si->campState && !si->campState->getLoadingBackground().empty())
+		ENGINE->windows().createAndPushWindow<CLoadingScreen>(si->campState->getLoadingBackground());
+	else
+		ENGINE->windows().createAndPushWindow<CLoadingScreen>();
+
+	LobbyCampaignAction action;
+	action.action = LobbyCampaignAction::EAction::AUTO_ADVENTURE_INGAME;
+	sendLobbyPack(action);
 }
 
 bool CServerHandler::validateGameStart(bool allowOnlyAI) const
@@ -665,6 +770,13 @@ void CServerHandler::showHighScoresAndEndGameplay(PlayerColor player, bool victo
 	{
 		startCampaignScenario(param, client->gameState().getStartInfo()->campState, statistic);
 	}
+	else if(!victory && client->gameState().getStartInfo()->campState && client->gameState().getStartInfo()->campState->isRoguelikeCampaign())
+	{
+		// Use ABANDON_STAGE which: restores runtime StartInfo (preserving locked faction/hero),
+		// clears and re-rolls the current stage's bonus pool, then shows CBonusSelection
+		// WITHOUT auto-starting — so the player can re-select opening rewards.
+		sendAbandonCampaignStage();
+	}
 	else
 	{
 		HighScoreCalculation scenarioHighScores;
@@ -756,6 +868,57 @@ void CServerHandler::restartGameplay()
 	logicConnection->enterLobbyConnectionMode();
 }
 
+static void saveCampaignLobbyState(const std::shared_ptr<CampaignState> & campState)
+{
+	logGlobal->info("[LobbySave] saveCampaignLobbyState called, campState=%p", campState.get());
+	if(!campState || !campState->currentScenario())
+	{
+		logGlobal->warn("[LobbySave] Aborting: campState null or no currentScenario");
+		return;
+	}
+
+	int stageNum = static_cast<int>(campState->conqueredScenarios().size());
+	logGlobal->info("[LobbySave] Saving lobby state for stage %d (conquered=%d), campaign='%s'",
+		stageNum + 1, stageNum, campState->getNameTranslated());
+
+	CMapHeader placeholder;
+	placeholder.name.appendRawString(campState->getNameTranslated() + " - Stage " + std::to_string(stageNum + 1));
+	placeholder.players[0].canHumanPlay = true;
+
+	StartInfo lobbyInfo;
+	lobbyInfo.mode = EStartMode::CAMPAIGN;
+	lobbyInfo.campState = campState;
+	lobbyInfo.campaignLobbyState = true;
+	lobbyInfo.mapname = campState->getFilename();
+	lobbyInfo.difficulty = settings["general"]["lastDifficulty"].Integer();
+
+	try
+	{
+		const std::string fname = "Saves/Autosave/roguelike_lobby";
+		const auto savefname = fname + ".vsgm1";
+		ResourcePath savePath(fname, EResType::SAVEGAME);
+		logGlobal->info("[LobbySave] Creating resource '%s'", savefname);
+		CResourceHandler::get("local")->createResource(savefname);
+
+		CSaveFile save;
+		save.save(placeholder);
+		save.save(lobbyInfo);
+		auto resolvedPath = CResourceHandler::get("local")->getResourceName(savePath);
+		if(!resolvedPath)
+		{
+			logGlobal->error("[LobbySave] Failed to resolve save path for '%s'", fname);
+			return;
+		}
+		logGlobal->info("[LobbySave] Writing to '%s'", resolvedPath->string());
+		save.write(*resolvedPath);
+		logGlobal->info("[LobbySave] Campaign lobby state saved successfully to %s", fname);
+	}
+	catch(const std::exception & e)
+	{
+		logGlobal->error("[LobbySave] Failed to save campaign lobby state: %s", e.what());
+	}
+}
+
 void CServerHandler::startCampaignScenario(HighScoreParameter param, std::shared_ptr<CampaignState> cs, const StatisticDataSet & statistic)
 {
 	std::shared_ptr<CampaignState> ourCampaign = cs;
@@ -781,7 +944,14 @@ void CServerHandler::startCampaignScenario(HighScoreParameter param, std::shared
 		}
 
 		if(!ourCampaign->isCampaignFinished())
+		{
+			logGlobal->info("[LobbySave] Campaign not finished, isRoguelike=%d, conqueredCount=%d",
+				ourCampaign->isRoguelikeCampaign(),
+				static_cast<int>(ourCampaign->conqueredScenarios().size()));
+			if(ourCampaign->isRoguelikeCampaign() && !ourCampaign->conqueredScenarios().empty())
+				saveCampaignLobbyState(ourCampaign);
 			GAME->mainmenu()->openCampaignLobby(ourCampaign);
+		}
 		else
 		{
 			GAME->mainmenu()->openCampaignScreen(ourCampaign->campaignSet);
@@ -1015,6 +1185,19 @@ void CServerHandler::visitForLobby(CPackForLobby & lobbyPack)
 void CServerHandler::visitForClient(CPackForClient & clientPack)
 {
 	if (networkLagCompensator && networkLagCompensator->verifyReply(clientPack))
+		return;
+
+	// client may be null if restartGameplay() was called (roguelike ABANDON_STAGE echo
+	// processed) but stray game packs from the server's final AI turns still arrive.
+	if(!client)
+		return;
+
+	// After a roguelike defeat we have sent ABANDON_STAGE and are waiting for the echo.
+	// Game packets from the AI's ongoing turn still arrive in the meantime.  Processing
+	// them would access the already-cleared adventureInt (and its children), so we drop
+	// them here.  The ABANDON_STAGE echo is a lobby packet and goes through visitForLobby,
+	// so it is unaffected by this guard.
+	if(roguelikeDefeatPending)
 		return;
 
 	client->handlePack(clientPack);

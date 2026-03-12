@@ -38,6 +38,7 @@
 #include "mainmenu/CMainMenu.h"
 #include "mainmenu/CHighScoreScreen.h"
 #include "mainmenu/CStatisticScreen.h"
+#include "../lib/campaign/CampaignState.h"
 
 #include "mapView/mapHandler.h"
 
@@ -281,6 +282,8 @@ void CPlayerInterface::performAutosave()
 		autosaveCount++;
 
 		int autosaveCountLimit = settings["general"]["autosaveCountLimit"].Integer();
+		if(cb->getStartInfo()->campState && cb->getStartInfo()->campState->isRoguelikeCampaign())
+			autosaveCountLimit = 1;
 		if(autosaveCountLimit > 0)
 		{
 			cb->save("Saves/Autosave/" + prefix + std::to_string(autosaveCount), false);
@@ -1008,7 +1011,9 @@ void CPlayerInterface::showInfoDialog(EInfoWindowMode type, const std::string &t
 		return;
 	}
 
-	if (settings["session"]["autoSkip"].Bool() && !ENGINE->isKeyboardShiftDown())
+	// autoSkip suppresses AUTO-mode dialogs (incidental visit messages) but must never
+	// suppress MODAL-mode dialogs, which are explicit game-important notifications.
+	if (type != EInfoWindowMode::MODAL && settings["session"]["autoSkip"].Bool() && !ENGINE->isKeyboardShiftDown())
 	{
 		return;
 	}

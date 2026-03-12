@@ -224,7 +224,7 @@ void GameStatePackVisitor::visitFoWChange(FoWChange & pack)
 
 void GameStatePackVisitor::visitSetAvailableHero(SetAvailableHero & pack)
 {
-	gs.heroesPool->setHeroForPlayer(pack.player, pack.slotID, pack.hid, pack.army, pack.roleID, pack.replenishPoints);
+	gs.heroesPool->setHeroForPlayer(pack.player, pack.slotID, pack.hid, pack.army, pack.roleID, pack.replenishPoints, pack.partialReplenishPercent);
 }
 
 void GameStatePackVisitor::visitGiveBonus(GiveBonus & pack)
@@ -323,12 +323,29 @@ void GameStatePackVisitor::visitPlayerEndsGame(PlayerEndsGame & pack)
 		// keep all heroes from the winning player
 		if(p->human && gs.getStartInfo()->campState)
 		{
+			auto & campState = gs.getStartInfo()->campState;
+
+			if(auto currentScenario = campState->currentScenario())
+				campState->recordScenarioDifficulty(*currentScenario, gs.getStartInfo()->difficulty);
+
+			if(campState->isRoguelikeCampaign())
+			{
+				if(pack.isAutoAdventure)
+				{
+					campState->onAutoAdventureVictory(gs.getStartInfo()->difficulty);
+				}
+				else
+				{
+					campState->onManualVictory(gs.getStartInfo()->difficulty);
+				}
+			}
+
 			std::vector<CGHeroInstance *> crossoverHeroes;
 			for (auto hero : p->getHeroes())
 				if (hero->tempOwner == pack.player)
 					crossoverHeroes.push_back(hero);
 
-			gs.getStartInfo()->campState->setCurrentMapAsConquered(crossoverHeroes);
+			campState->setCurrentMapAsConquered(crossoverHeroes);
 		}
 	}
 	else
@@ -638,6 +655,7 @@ void GameStatePackVisitor::visitHeroRecruited(HeroRecruited & pack)
 
 	p->addOwnedObject(h.get());
 	h->attachToBonusSystem(gs);
+	p->heroHiresThisDay++;
 
 	if(t)
 		t->setVisitingHero(h.get());
@@ -1112,6 +1130,9 @@ void GameStatePackVisitor::visitNewTurn(NewTurn & pack)
 		t->spellResearchCounterDay = 0;
 	}
 
+	for (auto & [color, playerState] : gs.players)
+		playerState.heroHiresThisDay = 0;
+
 	if(pack.newRumor)
 		gs.currentRumor = *pack.newRumor;
 }
@@ -1338,7 +1359,8 @@ void GameStatePackVisitor::visitStartAction(StartAction & pack)
 				break;
 			case EActionType::MONSTER_SPELL:
 			{
-				auto * spell = pack.ba.spell.toSpell();
+				// Guard against invalid spell ID (-1 / NONE) which causes a crash in toSpell().
+				const CSpell * spell = (pack.ba.spell.getNum() >= 0) ? pack.ba.spell.toSpell() : nullptr;
 				if (spell && spell->canCastWithoutSkip())
 				{
 					//state does not change

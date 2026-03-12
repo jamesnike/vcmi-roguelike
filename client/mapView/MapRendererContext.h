@@ -61,6 +61,7 @@ public:
 	bool showBlocked() const override;
 	bool showInvisible() const override;
 	bool showSpellRange(const int3 & position) const override;
+	bool showEnemyReachable(const int3 & position) const override;
 };
 
 class MapRendererAdventureContext : public MapRendererBaseContext
@@ -91,6 +92,7 @@ public:
 	bool showTextOverlay() const override;
 
 	bool showSpellRange(const int3 & position) const override;
+	bool showEnemyReachable(const int3 & position) const override;
 };
 
 class MapRendererAdventureTransitionContext : public MapRendererAdventureContext

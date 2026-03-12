@@ -33,7 +33,9 @@
 	// retreatThresholdAbsolute: how close to death (strength of army) to be before AI considers retreating
 	// safeAttackRatio: extra ratio added on top of hero's strength to determine if it's stronger than the enemy (danger)
 	// - general formula: heroStrength > dangerStrength * safeAttackRatio
+	// safeAttackRatioVsAI: same as safeAttackRatio but used when the target is another AI player (higher = more conservative vs AI)
 	// maxArmyLossTarget: how much (% of army) the AI is willing to lose before it considers getting into a battle
+	// maxArmyLossTargetVsAI: same as maxArmyLossTarget but used when the target is another AI player (lower = less willing to trade armies vs AI)
 	// - this is an approximation and doesn't guarantee winning the battle due to many army particularities and battle styles
 	// - this becomes 100% if AI player loses all towns, it's willing to risk it all
 	// - example: the higher the value, the higher the chance it will die in a battle
@@ -58,8 +60,10 @@
 		"pathfinderBucketSize" : 8,
 		"retreatThresholdRelative" : 0.1,
 		"retreatThresholdAbsolute" : 2000,
-		"safeAttackRatio" : 1.1,
+		"safeAttackRatio" : 1.3,  // easy: still cautious
+		"safeAttackRatioVsAI" : 1.5,  // vs AI: even more cautious
 		"maxArmyLossTarget" : 0.65,
+		"maxArmyLossTargetVsAI" : 0.50,  // vs AI: less willing to lose army
 		"useFuzzy" : false
 	},
 
@@ -81,8 +85,10 @@
 		"pathfinderBucketSize" : 16,
 		"retreatThresholdRelative" : 0.1,
 		"retreatThresholdAbsolute" : 5000,
-		"safeAttackRatio" : 1.1,
-		"maxArmyLossTarget" : 0.50,
+		"safeAttackRatio" : 1.1,  // normal: attacks when ~10% stronger
+		"safeAttackRatioVsAI" : 1.3,  // vs AI: needs ~30% advantage
+		"maxArmyLossTarget" : 0.55,
+		"maxArmyLossTargetVsAI" : 0.40,  // vs AI: less willing to lose army
 		"useFuzzy" : false
 	},
 
@@ -104,8 +110,10 @@
 		"pathfinderBucketSize" : 32,
 		"retreatThresholdRelative" : 0.3,
 		"retreatThresholdAbsolute" : 10000,
-		"safeAttackRatio" : 1.1,
-		"maxArmyLossTarget" : 0.35,
+		"safeAttackRatio" : 1.0,  // hard: attacks when evenly matched
+		"safeAttackRatioVsAI" : 1.2,  // vs AI: needs ~20% advantage
+		"maxArmyLossTarget" : 0.50,
+		"maxArmyLossTargetVsAI" : 0.35,  // vs AI: less willing to lose army
 		"useFuzzy" : false
 	},
 
@@ -127,14 +135,16 @@
 		"pathfinderBucketSize" : 32,
 		"retreatThresholdRelative" : 0.3,
 		"retreatThresholdAbsolute" : 10000,
-		"safeAttackRatio" : 1.1,
-		"maxArmyLossTarget" : 0.35,
+		"safeAttackRatio" : 0.80, // expert: attacks when up to 20% weaker
+		"safeAttackRatioVsAI" : 1.0,  // vs AI: needs even match
+		"maxArmyLossTarget" : 0.60,
+		"maxArmyLossTargetVsAI" : 0.45,  // vs AI: less willing to lose army
 		"useFuzzy" : false
 	},
 
 	"king" : {
 		"maxRoamingHeroes" : 4, //H3 value: 6
-		"maxRoamingHeroesPerTown" : 2,
+		"maxRoamingHeroesPerTown" : 3,
 		"maxPass" : 40,
 		"maxPriorityPass" : 40,
 		"mainHeroTurnDistanceLimit" : 20,
@@ -150,8 +160,10 @@
 		"pathfinderBucketSize" : 32,
 		"retreatThresholdRelative" : 0.3,
 		"retreatThresholdAbsolute" : 10000,
-		"safeAttackRatio" : 1.1,
-		"maxArmyLossTarget" : 0.35,
+		"safeAttackRatio" : 0.70, // legendary: attacks even when 30% weaker, overwhelms through sheer numbers
+		"safeAttackRatioVsAI" : 0.90,  // vs AI: still aggressive but slightly less so
+		"maxArmyLossTarget" : 0.70,
+		"maxArmyLossTargetVsAI" : 0.55,  // vs AI: less willing to lose army
 		"useFuzzy" : false
 	}
 }

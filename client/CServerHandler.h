@@ -79,6 +79,7 @@ public:
 	virtual void setCampaignState(std::shared_ptr<CampaignState> newCampaign) = 0;
 	virtual void setCampaignMap(CampaignScenarioID mapId) const = 0;
 	virtual void setCampaignBonus(int bonusId) const = 0;
+	virtual void setCampaignBonuses(const std::vector<int> & bonusIds, const std::map<int, HeroTypeID> & extraHeroFixedChoiceByIndex = {}, const std::map<int, CreatureID> & extraCreatureChoiceByIndex = {}, const std::map<int, int32_t> & extraTierChoiceByIndex = {}) const = 0;
 	virtual void setBattleOnlyModeStartInfo(std::shared_ptr<BattleOnlyModeStartInfo> startInfo) const = 0;
 	virtual void setMapInfo(std::shared_ptr<CMapInfo> to, std::shared_ptr<CMapGenOptions> mapGenOpts = {}) const = 0;
 	virtual void setPlayer(PlayerColor color) const = 0;
@@ -93,6 +94,13 @@ public:
 	virtual void sendGuiAction(ui8 action) const = 0; // TODO: possibly get rid of it?
 	virtual void sendStartGame(bool allowOnlyAI = false, bool verify = true) const = 0;
 	virtual void sendRestartGame() const = 0;
+	virtual void sendRefreshRoguelikeBonuses() const = 0;
+	virtual void sendAbandonCampaignStage() const = 0;
+	virtual void sendCompleteCampaignStageDev() const = 0;
+	virtual void sendRemovePersistentBonus(int bonusIndex) const = 0;
+	virtual void sendArmyOverflowResolution(const std::vector<int> & removals, const std::vector<CreatureID> & exclusions) const = 0;
+	virtual void sendAutoAdventure(const std::vector<int> & bonusIds, bool fallbackToManual = false, bool forceDefeat = false) const = 0;
+	virtual void sendAutoAdventureInGame() const = 0;
 };
 
 /// structure to handle running server and connecting to it
@@ -143,6 +151,11 @@ public:
 	EServerMode serverMode;
 	ELoadMode loadMode; // For saves filtering in SelectionTab
 	bool battleMode;
+	// Set true when the human player is defeated in a roguelike campaign stage.
+	// Game packets that arrive between the defeat and the ABANDON_STAGE echo are
+	// dropped here to avoid accessing the already-cleaned-up adventure interface.
+	// Cleared when the ABANDON_STAGE echo is processed.
+	bool roguelikeDefeatPending = false;
 	////////////////////
 
 	std::unique_ptr<CStopWatch> th;
@@ -190,6 +203,7 @@ public:
 	void setCampaignState(std::shared_ptr<CampaignState> newCampaign) override;
 	void setCampaignMap(CampaignScenarioID mapId) const override;
 	void setCampaignBonus(int bonusId) const override;
+	void setCampaignBonuses(const std::vector<int> & bonusIds, const std::map<int, HeroTypeID> & extraHeroFixedChoiceByIndex = {}, const std::map<int, CreatureID> & extraCreatureChoiceByIndex = {}, const std::map<int, int32_t> & extraTierChoiceByIndex = {}) const override;
 	void setBattleOnlyModeStartInfo(std::shared_ptr<BattleOnlyModeStartInfo> startInfo) const override;
 	void setMapInfo(std::shared_ptr<CMapInfo> to, std::shared_ptr<CMapGenOptions> mapGenOpts = {}) const override;
 	void setPlayer(PlayerColor color) const override;
@@ -197,12 +211,22 @@ public:
 	void setPlayerHandicap(PlayerColor color, Handicap handicap) const override;
 	void setPlayerOption(ui8 what, int32_t value, PlayerColor player) const override;
 	void setDifficulty(int to) const override;
+	void setRoguelikeQuickDominance(bool enabled) const;
+	void setRoguelikeAutoAdventure(bool enabled) const;
+	void setRoguelikeBuiltInRule(uint8_t ruleIndex) const;
 	void setTurnTimerInfo(const TurnTimerInfo &) const override;
 	void setSimturnsInfo(const SimturnsInfo &) const override;
 	void setExtraOptionsInfo(const ExtraOptionsInfo &) const override;
 	void sendMessage(const std::string & txt) const override;
 	void sendGuiAction(ui8 action) const override;
 	void sendRestartGame() const override;
+	void sendRefreshRoguelikeBonuses() const override;
+	void sendAbandonCampaignStage() const override;
+	void sendCompleteCampaignStageDev() const override;
+	void sendRemovePersistentBonus(int bonusIndex) const override;
+	void sendArmyOverflowResolution(const std::vector<int> & removals, const std::vector<CreatureID> & exclusions) const override;
+	void sendAutoAdventure(const std::vector<int> & bonusIds, bool fallbackToManual = false, bool forceDefeat = false) const override;
+	void sendAutoAdventureInGame() const override;
 	void sendStartGame(bool allowOnlyAI = false, bool verify = true) const override;
 
 	void startMapAfterConnection(std::shared_ptr<CMapInfo> to);

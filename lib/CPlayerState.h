@@ -75,6 +75,7 @@ public:
 	EPlayerStatus status;
 	std::optional<ui8> daysWithoutCastle;
 	TurnTimerInfo turnTimer;
+	int heroHiresThisDay = 0;
 
 	PlayerState(IGameInfoCallback *cb);
 	~PlayerState();
@@ -141,6 +142,8 @@ public:
 		h & enteredWinningCheatCode;
 		h & static_cast<CBonusSystemNode&>(*this);
 		h & destroyedObjects;
+		if (h.hasFeature(Handler::Version::HERO_FATIGUE_AND_HIRE_COST))
+			h & heroHiresThisDay;
 	}
 };
 

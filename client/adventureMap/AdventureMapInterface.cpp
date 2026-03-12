@@ -18,6 +18,7 @@
 #include "CInfoBar.h"
 #include "MapAudioPlayer.h"
 #include "TurnTimerWidget.h"
+#include "RoguelikeRulesOverlay.h"
 #include "AdventureMapWidget.h"
 #include "AdventureMapShortcuts.h"
 
@@ -41,6 +42,7 @@
 #include "../../lib/GameLibrary.h"
 #include "../../lib/IGameSettings.h"
 #include "../../lib/StartInfo.h"
+#include "../../lib/campaign/CampaignState.h"
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/spells/CSpellHandler.h"
@@ -74,7 +76,13 @@ AdventureMapInterface::AdventureMapInterface():
 
 	if(GAME->interface()->cb->getStartInfo()->turnTimerInfo.turnTimer != 0)
 		watches = std::make_shared<TurnTimerWidget>(Point(24, 24));
-	
+
+	{
+		const auto * si = GAME->interface()->cb->getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign())
+			rulesOverlay = std::make_shared<RoguelikeRulesOverlay>(Point(8, 8));
+	}
+
 	addUsedEvents(KEYBOARD | TIME);
 }
 
@@ -444,10 +452,11 @@ void AdventureMapInterface::onPlayerTurnStarted(PlayerColor playerID)
 	}
 	else
 	{
-		GAME->interface()->localState->setSelection(GAME->interface()->localState->getWanderingHero(0));
+		logGlobal->warn("Player %d has no wandering heroes and no owned towns at turn start", playerID.getNum());
 	}
 
-	onSelectionChanged(GAME->interface()->localState->getCurrentArmy());
+	if(const auto * currentArmy = GAME->interface()->localState->getCurrentArmy())
+		onSelectionChanged(currentArmy);
 
 	//show new day animation and sound on infobar, except for 1st day of the game
 	if (GAME->interface()->cb->getDate(Date::DAY) != 1)
@@ -820,6 +829,24 @@ void AdventureMapInterface::onTileRightClicked(const int3 &mapPos)
 			CRClickPopup::createAndPush(hlp);
 		}
 		return;
+	}
+
+	// Roguelike: when right-clicking an enemy hero, show their movement range overlay
+	// if the player has chosen the REVEAL_AI_RANGE bonus.
+	const auto * heroObj = dynamic_cast<const CGHeroInstance *>(obj);
+	if(heroObj && heroObj->getOwner() != GAME->interface()->playerID)
+	{
+		const auto * si = GAME->interface()->cb->getStartInfo();
+		bool hasRangeBonus = false;
+		if(si && si->campState)
+			for(const auto & pb : si->campState->getPersistentBonuses())
+				if(pb.getType() == CampaignBonusType::REVEAL_AI_RANGE)
+				{ hasRangeBonus = true; break; }
+		if(hasRangeBonus)
+		{
+			auto pathsInfo = GAME->interface()->getPathsInfo(heroObj);
+			GAME->interface()->localState->setEnemyReachability(pathsInfo);
+		}
 	}
 
 	CRClickPopup::createAndPush(obj, ENGINE->getCursorPosition(), ETextAlignment::CENTER);

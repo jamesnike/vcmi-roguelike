@@ -15,6 +15,7 @@
 #include "../Goals/Invalid.h"
 #include "CaptureObjectsBehavior.h"
 #include "../AIUtility.h"
+#include "../../../lib/StartInfo.h"
 
 namespace NK2AI
 {
@@ -112,7 +113,10 @@ Goals::TGoalVec CaptureObjectsBehavior::getVisitGoals(
 			continue;
 		}
 
-		auto isSafe = isSafeToVisit(hero, path.heroArmy, danger, nullkiller->settings->getSafeAttackRatio());
+		auto targetIsAI = objToVisit && objToVisit->getOwner().isValidPlayer()
+			&& nullkiller->cc->getStartInfo()->getIthPlayersSettings(objToVisit->getOwner()).isControlledByAI();
+		auto attackRatio = targetIsAI ? nullkiller->settings->getSafeAttackRatioVsAI() : nullkiller->settings->getSafeAttackRatio();
+		auto isSafe = isSafeToVisit(hero, path.heroArmy, danger, attackRatio);
 
 #if NK2AI_TRACE_LEVEL >= 2
 		logAi->trace(

@@ -66,6 +66,7 @@ EvaluationContext::EvaluationContext(const Nullkiller* aiNk)
 	isArmyUpgrade(false),
 	isHero(false),
 	isEnemy(false),
+	isTargetAnotherAi(false),
 	explorePriority(0),
 	powerRatio(0)
 {
@@ -1044,6 +1045,8 @@ public:
 				evaluationContext.isHero = true;
 			if (target->getOwner().isValidPlayer() && aiNk->cc->getPlayerRelations(aiNk->playerID, target->getOwner()) == PlayerRelations::ENEMIES)
 				evaluationContext.isEnemy = true;
+			if (evaluationContext.isEnemy && isAnotherAi(target, *aiNk->cc))
+				evaluationContext.isTargetAnotherAi = true;
 			if (target->ID == Obj::TOWN)
 				evaluationContext.defenseValue = dynamic_cast<const CGTownInstance*>(target)->fortLevel();
 			evaluationContext.goldCost += evaluationContext.evaluator.getGoldCost(target, hero, army);
@@ -1416,9 +1419,12 @@ float PriorityEvaluator::evaluate(Goals::TSubgoal task, int priorityTier)
 		float score = 0;
 
 		// TODO: Mircea: Shouldn't it default to 0 instead of 1.0 in the end?
+		const float armyLossLimit = evaluationContext.isTargetAnotherAi
+			? aiNk->settings->getMaxArmyLossTargetVsAI()
+			: aiNk->settings->getMaxArmyLossTarget();
 		const float maxWillingToLose = amIWithoutCastle ? 1
-									 : aiNk->settings->getMaxArmyLossTarget() * evaluationContext.powerRatio > 0
-										 ? aiNk->settings->getMaxArmyLossTarget() * evaluationContext.powerRatio
+									 : armyLossLimit * evaluationContext.powerRatio > 0
+										 ? armyLossLimit * evaluationContext.powerRatio
 										 : 1.0;
 		const float maxEnemyDangerRatio = evaluationContext.powerRatio > 0 ? evaluationContext.powerRatio : 1.0;
 		const bool arriveNextWeek = aiNk->cc->getDate(Date::DAY_OF_WEEK) + evaluationContext.turn > 7;
@@ -1428,7 +1434,7 @@ float PriorityEvaluator::evaluate(Goals::TSubgoal task, int priorityTier)
 			"BEFORE: priorityTier %d, Evaluated %s, armyLossRatio: %f, maxWillingToLose: %f, turn: %d, turns main: %f, scout: %f, armyInvolvement: %f, "
 			"goldReward: %f, goldRewardVsMovement: %f, goldCost: %d, armyReward: %f, armyGrowth: %f, skillReward: %f, danger: %d, threatTurns: %d, threat: %d, "
 			"heroRole: %s, strategicalValue: %f, conquestValue: %f, buildingCost.marketValue: %f, closestWayRatio: %f, enemyHeroDangerRatio: %f, "
-			"maxEnemyDangerRatio: %f, explorePriority: %d, isDefend: %d, isEnemy: %d, arriveNextWeek: %d, powerRatio: %f",
+			"maxEnemyDangerRatio: %f, explorePriority: %d, isDefend: %d, isEnemy: %d, isTargetAnotherAi: %d, arriveNextWeek: %d, powerRatio: %f",
 			priorityTier,
 			task->toString(),
 			evaluationContext.armyLossRatio,
@@ -1456,6 +1462,7 @@ float PriorityEvaluator::evaluate(Goals::TSubgoal task, int priorityTier)
 			evaluationContext.explorePriority,
 			evaluationContext.isDefend,
 			evaluationContext.isEnemy,
+			evaluationContext.isTargetAnotherAi,
 			arriveNextWeek,
 			evaluationContext.powerRatio);
 #endif
@@ -1519,24 +1526,24 @@ float PriorityEvaluator::evaluate(Goals::TSubgoal task, int priorityTier)
 				// TODO: Mircea: Ensure defenseValue is taken into account. See AINodeStorage::evaluateArmyLoss and CCreatureSet::getArmyStrength
 				// if (evaluationContext.defenseValue < 2 && evaluationContext.enemyHeroDangerRatio > involvedStrengthOutOfTotalRatio)
 					// return 0;
-				if (evaluationContext.turn > 0 && evaluationContext.isHero)
-					return 0;
-				if (arriveNextWeek && evaluationContext.isEnemy)
-					return 0;
-				score = evaluateConquestValue(score, evaluationContext.conquestValue, evaluationContext.armyInvolvement);
-				// TODO: Mircea: Last part of the if looks strange, to revisit
-				if(vstd::isAlmostZero(score)
-				   || (evaluationContext.enemyHeroDangerRatio > maxEnemyDangerRatio && (evaluationContext.turn > 0 || evaluationContext.isExchange)
-					   && !amIWithoutCastle))
-					return 0;
-				if (maxWillingToLose - evaluationContext.armyLossRatio < 0)
-					return 0;
+			if (evaluationContext.turn > aiNk->settings->getHeroKillTurnLimit() && evaluationContext.isHero)
+				return 0;
+			if (arriveNextWeek && evaluationContext.isEnemy)
+				return 0;
+			score = evaluateConquestValue(score, evaluationContext.conquestValue, evaluationContext.armyInvolvement);
+			// TODO: Mircea: Last part of the if looks strange, to revisit
+			if(vstd::isAlmostZero(score)
+			   || (evaluationContext.enemyHeroDangerRatio > maxEnemyDangerRatio && (evaluationContext.turn > 0 || evaluationContext.isExchange)
+				   && !amIWithoutCastle))
+				return 0;
+			if (maxWillingToLose - evaluationContext.armyLossRatio < 0)
+				return 0;
 
-				score = evaluateArmyLossRatio(score, evaluationContext.armyLossRatio, evaluationContext.heroRole);
+			score = evaluateArmyLossRatio(score, evaluationContext.armyLossRatio, evaluationContext.heroRole);
 
-				score *= evaluationContext.closestWayRatio;
-				score = evaluateMovement(score, evaluationContext.movementCost);
-				break;
+			score *= evaluationContext.closestWayRatio;
+			score = evaluateMovement(score, evaluationContext.movementCost);
+			break;
 			}
 			case EXPLORE_AND_GATHER:
 			case ESCAPE:

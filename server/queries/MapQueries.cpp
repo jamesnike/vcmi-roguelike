@@ -254,14 +254,14 @@ void CHeroLevelUpDialogQuery::onAdded(PlayerColor color)
 
 void CHeroLevelUpDialogQuery::onExposure(QueryPtr topQuery)
 {
-	if(prompted)
-		return;
-
 	if(answer)
 	{
 		owner->popIfTop(*this);
 		return;
 	}
+
+	if(prompted)
+		return;
 
 	for(auto color : players)
 	{
@@ -281,6 +281,16 @@ void CHeroLevelUpDialogQuery::onExposure(QueryPtr topQuery)
 void CHeroLevelUpDialogQuery::notifyObjectAboutRemoval(const CGObjectInstance * visitedObject, const CGHeroInstance * visitingHero) const
 {
 	visitedObject->heroLevelUpDone(*gh, visitingHero);
+}
+
+bool CHeroLevelUpDialogQuery::blocksPack(const CPackForServer * pack) const
+{
+	// Allow the "UI ready" signal through so that onAdvInterfaceReady() can expose
+	// this dialog even when the query was created before the client UI was ready
+	// (e.g. Academy of Battle Scholars fires during onPlayerTurnStarted).
+	if(dynamic_cast<const AdvInterfaceReady *>(pack) != nullptr)
+		return false;
+	return CDialogQuery::blocksPack(pack);
 }
 
 CCommanderLevelUpDialogQuery::CCommanderLevelUpDialogQuery(CGameHandler * owner, const CommanderLevelUp & Clu, const CGHeroInstance * Hero):

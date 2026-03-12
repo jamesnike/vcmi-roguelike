@@ -175,6 +175,7 @@ public:
 	std::set<BuildingID> getBuildings() const;
 
 	ResourceSet getBuildingCost(const BuildingID & buildingID) const;
+	ResourceSet getCreatureRecruitCost(const CCreature * c) const;
 	ResourceSet dailyIncome() const override;
 	std::vector<CreatureID> providedCreatures() const override;
 
@@ -189,6 +190,8 @@ public:
 	void clearArmy(IGameEventCallback & gameEvents) const;
 	void addHeroToStructureVisitors(IGameEventCallback & gameEvents, const CGHeroInstance *h, si64 structureInstanceID) const; //hero must be visiting or garrisoned in town
 	void deleteTownBonus(BuildingID bid);
+
+	DamageRange applyWallDamageRule(DamageRange base) const;
 
 	/// Returns damage range for secondary towers of this town
 	DamageRange getTowerDamageRange() const;

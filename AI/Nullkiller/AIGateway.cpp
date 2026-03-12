@@ -904,6 +904,7 @@ void AIGateway::makeTurn()
 
 	try
 	{
+		waitTillFree();
 		endTurn();
 	}
 	catch (const TerminationRequestedException &)
@@ -947,6 +948,33 @@ void AIGateway::moveCreaturesToHero(const CGTownInstance * t)
 	if(t->getVisitingHero() && t->armedGarrison() && t->getVisitingHero()->tempOwner == t->tempOwner)
 	{
 		pickBestCreatures(t->getVisitingHero(), t->getUpperArmy());
+
+		if(t->getUpperArmy()->stacksCount() == 0)
+		{
+			auto hero = t->getVisitingHero();
+			SlotID weakestSlot;
+			ui64 weakestPower = std::numeric_limits<ui64>::max();
+
+			for(auto & slot : hero->Slots())
+			{
+				if(slot.second->getPower() < weakestPower)
+				{
+					weakestPower = slot.second->getPower();
+					weakestSlot = slot.first;
+				}
+			}
+
+			if(weakestSlot.validSlot())
+			{
+				auto count = hero->getStackCount(weakestSlot);
+				if(hero->stacksCount() > 1 || count > 1)
+				{
+					auto targetSlot = t->getUpperArmy()->getFreeSlot();
+					if(targetSlot.validSlot())
+						cb->splitStack(hero, t->getUpperArmy(), weakestSlot, targetSlot, 1);
+				}
+			}
+		}
 	}
 }
 
@@ -1300,6 +1328,12 @@ bool AIGateway::moveHeroToTile(int3 dst, HeroPtr h)
 	if(h->isGarrisoned() && h->getVisitedTown())
 	{
 		cb->swapGarrisonHero(h->getVisitedTown());
+		waitTillFree();
+		if(h->isGarrisoned())
+		{
+			logAi->warn("Failed to swap garrisoned hero %s out of town — aborting move", h->getNameTranslated());
+			return false;
+		}
 		moveCreaturesToHero(h->getVisitedTown());
 	}
 
@@ -1342,6 +1376,16 @@ bool AIGateway::moveHeroToTile(int3 dst, HeroPtr h)
 			return true;
 		}
 		int i = (int)path.nodes.size() - 1;
+
+		if(path.nodes.back().coord != h->visitablePos())
+		{
+			logAi->error("Hero %s path starts at %s but hero is at %s. Stale pathfinder cache, aborting move.",
+				h->getNameTranslated(),
+				path.nodes.back().coord.toString(),
+				h->visitablePos().toString());
+			nullkiller->invalidatePaths();
+			return false;
+		}
 
 		auto getObj = [&](int3 coord, bool ignoreHero)
 		{
@@ -1458,6 +1502,8 @@ bool AIGateway::moveHeroToTile(int3 dst, HeroPtr h)
 			if(endpos == h->visitablePos())
 				continue;
 
+			int3 posBeforeMove = h->visitablePos();
+
 			bool isConnected = false;
 			bool isNextObjectTeleport = false;
 			// Check there is node after next one; otherwise transit is pointless
@@ -1481,6 +1527,12 @@ bool AIGateway::moveHeroToTile(int3 dst, HeroPtr h)
 			}
 
 			afterMovementCheck();
+
+			if(h && h->visitablePos() == posBeforeMove && posBeforeMove != endpos)
+			{
+				logAi->warn("Hero %s failed to move from %s to %s, aborting path.", h->getNameTranslated(), posBeforeMove.toString(), endpos.toString());
+				return false;
+			}
 
 			if(teleportChannelProbingList.size())
 				doChannelProbing();
@@ -1773,7 +1825,7 @@ void AIStatus::madeTurn()
 void AIStatus::waitTillFree()
 {
 	std::unique_lock<std::mutex> lock(mx);
-	while(battle != NO_BATTLE || !remainingQueries.empty() || !objectsBeingVisited.empty() || ongoingHeroMovement)
+	while(battle != NO_BATTLE || !remainingQueries.empty() || !objectsBeingVisited.empty() || ongoingHeroMovement || !requestToQueryID.empty())
 	{
 		cv.wait_for(lock, std::chrono::milliseconds(10));
 		gateway->nullkiller->makingTurnInterrupption.interruptionPoint();
@@ -1797,10 +1849,14 @@ void AIStatus::attemptedAnsweringQuery(QueryID queryID, int answerRequestID)
 
 void AIStatus::receivedAnswerConfirmation(int answerRequestID, int result)
 {
-	assert(vstd::contains(requestToQueryID, answerRequestID));
-	QueryID query = requestToQueryID[answerRequestID];
-	assert(vstd::contains(remainingQueries, query));
-	requestToQueryID.erase(answerRequestID);
+	QueryID query;
+	{
+		std::unique_lock<std::mutex> lock(mx);
+		assert(vstd::contains(requestToQueryID, answerRequestID));
+		query = requestToQueryID[answerRequestID];
+		assert(vstd::contains(remainingQueries, query));
+		requestToQueryID.erase(answerRequestID);
+	}
 
 	if(result)
 	{
@@ -1808,6 +1864,7 @@ void AIStatus::receivedAnswerConfirmation(int answerRequestID, int result)
 	}
 	else
 	{
+		std::unique_lock<std::mutex> lock(mx);
 		logAi->error("Something went really wrong, failed to answer query %d : %s", query.getNum(), remainingQueries[query]);
 		//TODO safely retry
 	}

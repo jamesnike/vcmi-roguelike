@@ -100,6 +100,7 @@ public:
 	void onAdded(PlayerColor color) override;
 	void onExposure(QueryPtr topQuery) override;
 	void notifyObjectAboutRemoval(const CGObjectInstance * visitedObject, const CGHeroInstance * visitingHero) const override;
+	bool blocksPack(const CPackForServer * pack) const override;
 
 	HeroLevelUp hlu;
 	const CGHeroInstance * hero;

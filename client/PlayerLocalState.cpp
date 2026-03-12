@@ -160,6 +160,21 @@ const CArmedInstance * PlayerLocalState::getCurrentArmy() const
 		return nullptr;
 }
 
+void PlayerLocalState::setEnemyReachability(std::shared_ptr<const CPathsInfo> info)
+{
+	enemyHeroReachability = std::move(info);
+}
+
+void PlayerLocalState::clearEnemyReachability()
+{
+	enemyHeroReachability.reset();
+}
+
+const CPathsInfo * PlayerLocalState::getEnemyReachability() const
+{
+	return enemyHeroReachability.get();
+}
+
 void PlayerLocalState::setSelection(const CArmedInstance * selection)
 {
 	setSelection(selection, false);

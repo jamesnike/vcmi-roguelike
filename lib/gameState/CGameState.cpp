@@ -63,6 +63,7 @@
 #include "../pathfinder/CPathfinder.h"
 #include "../pathfinder/PathfinderOptions.h"
 #include "../rmg/CMapGenerator.h"
+#include "../rmg/Functions.h"
 #include "../serializer/CMemorySerializer.h"
 #include "../serializer/CLoadFile.h"
 #include "../serializer/CSaveFile.h"
@@ -203,26 +204,46 @@ void CGameState::init(const IMapService * mapService, StartInfo * si, IGameRando
 
 	logGlobal->debug("Initialization:");
 
-	initGlobalBonuses();
-	initPlayerStates();
-	if (campaign)
-		campaign->placeCampaignHeroes(randomGenerator);
-	removeHeroPlaceholders();
-	initGrailPosition(randomGenerator);
-	initRandomFactionsForPlayers(randomGenerator);
-	randomizeMapObjects(gameRandomizer);
-	placeStartingHeroes(randomGenerator);
-	initOwnedObjects();
-	initDifficulty();
-	initHeroes(gameRandomizer);
-	initStartingBonus(gameRandomizer);
-	initTowns(randomGenerator);
-	initTownNames(randomGenerator);
-	placeHeroesInTowns();
-	initMapObjects(gameRandomizer);
-	buildBonusSystemTree();
-	initVisitingAndGarrisonedHeroes();
-	initFogOfWar();
+	auto runInitStep = [](const char * stepName, auto && fn)
+	{
+		logGlobal->info("CGameState::init step [%s] — begin", stepName);
+		try
+		{
+			fn();
+		}
+		catch(const std::exception & e)
+		{
+			logGlobal->error("CGameState::init step [%s] — EXCEPTION: %s", stepName, e.what());
+			throw;
+		}
+		logGlobal->info("CGameState::init step [%s] — done", stepName);
+	};
+
+	runInitStep("initGlobalBonuses",            [&]{ initGlobalBonuses(); });
+	runInitStep("initPlayerStates",             [&]{ initPlayerStates(); });
+	runInitStep("placeCampaignHeroes",          [&]{ if (campaign) campaign->placeCampaignHeroes(randomGenerator); });
+	runInitStep("removeHeroPlaceholders",       [&]{ removeHeroPlaceholders(); });
+	runInitStep("initGrailPosition",            [&]{ initGrailPosition(randomGenerator); });
+	runInitStep("initRandomFactionsForPlayers", [&]{ initRandomFactionsForPlayers(randomGenerator); });
+	runInitStep("randomizeMapObjects",          [&]{ randomizeMapObjects(gameRandomizer); });
+	runInitStep("placeStartingHeroes",          [&]{ placeStartingHeroes(randomGenerator); });
+	runInitStep("initRoguelikeExtraHero",       [&]{ initRoguelikeExtraHero(randomGenerator); });
+	runInitStep("initOwnedObjects",             [&]{ initOwnedObjects(); });
+	runInitStep("initDifficulty",               [&]{ initDifficulty(); });
+	runInitStep("initHeroes",                   [&]{ initHeroes(gameRandomizer); });
+	runInitStep("initStartingBonus",            [&]{ initStartingBonus(gameRandomizer); });
+	runInitStep("initTowns",                    [&]{ initTowns(randomGenerator); });
+	runInitStep("initTownNames",                [&]{ initTownNames(randomGenerator); });
+	runInitStep("placeHeroesInTowns",           [&]{ placeHeroesInTowns(); });
+	runInitStep("initMapObjects",               [&]{ initMapObjects(gameRandomizer); });
+	runInitStep("applyTownCreatures",           [&]{ if(campaign) campaign->applyTownCreatures(); });
+	runInitStep("buildBonusSystemTree",         [&]{ buildBonusSystemTree(); });
+	runInitStep("initRoguelikeArmyBonus",       [&]{ initRoguelikeArmyBonus(); });
+	runInitStep("applyRoguelikeStageRules",     [&]{ if(campaign) campaign->applyRoguelikeStageRules(); });
+	runInitStep("applyRoguelikeBuiltInRule",    [&]{ if(campaign) campaign->applyRoguelikeBuiltInRule(); });
+	runInitStep("initVisitingAndGarrisonedHeroes", [&]{ initVisitingAndGarrisonedHeroes(); });
+	runInitStep("initFogOfWar",                 [&]{ initFogOfWar(); });
+	runInitStep("initRoguelikeStageVision",     [&]{ initRoguelikeStageVision(); });
 
 	for(auto & elem : teams)
 	{
@@ -304,12 +325,31 @@ void CGameState::initNewGame(const IMapService * mapService, vstd::RNG & randomG
 		logGlobal->info("Create random map.");
 		CStopWatch sw;
 
-		// Gen map
-		CMapGenerator mapGenerator(*scenarioOps->mapGenOptions, this, randomGenerator.nextInt());
-		progressTracking.include(mapGenerator);
-
-		map = mapGenerator.generate();
-		progressTracking.exclude(mapGenerator);
+		// Gen map — retry up to 10 times if the connectivity verifier rejects the result
+		constexpr int MAX_MAP_GEN_ATTEMPTS = 10;
+		for (int attempt = 1; attempt <= MAX_MAP_GEN_ATTEMPTS; ++attempt)
+		{
+			logGlobal->info("RMG: starting map generation attempt %d/%d", attempt, MAX_MAP_GEN_ATTEMPTS);
+			try
+			{
+				CMapGenerator mapGenerator(*scenarioOps->mapGenOptions, this, randomGenerator.nextInt());
+				progressTracking.include(mapGenerator);
+				map = mapGenerator.generate();
+				progressTracking.exclude(mapGenerator);
+				logGlobal->info("RMG: map generation succeeded on attempt %d/%d", attempt, MAX_MAP_GEN_ATTEMPTS);
+				break;
+			}
+			catch (const rmgException & e)
+			{
+				logGlobal->warn("RMG: attempt %d/%d FAILED — %s", attempt, MAX_MAP_GEN_ATTEMPTS, e.what());
+				if (attempt == MAX_MAP_GEN_ATTEMPTS)
+				{
+					logGlobal->error("RMG: all %d attempts exhausted, giving up", MAX_MAP_GEN_ATTEMPTS);
+					throw;
+				}
+				logGlobal->info("RMG: retrying with a new random seed...");
+			}
+		}
 
 		// Update starting options
 		for(int i = 0; i < map->players.size(); ++i)
@@ -396,9 +436,145 @@ void CGameState::initDifficulty()
 	logGlobal->debug("\tLoading difficulty settings");
 	JsonNode config = JsonUtils::assembleFromFiles("config/difficulty.json");
 	config.setModScope(ModScope::scopeGame()); // FIXME: should be set to actual mod
-	
-	const JsonNode & difficultyAI(config["ai"][GameConstants::DIFFICULTY_NAMES[scenarioOps->difficulty]]);
-	const JsonNode & difficultyHuman(config["human"][GameConstants::DIFFICULTY_NAMES[scenarioOps->difficulty]]);
+
+	const bool isRoguelike = scenarioOps->campState && scenarioOps->campState->isRoguelikeCampaign();
+
+	auto getDifficultyNode = [&](const std::string & playerType) -> const JsonNode &
+	{
+		if(isRoguelike)
+			return config["roguelike"][playerType][GameConstants::DIFFICULTY_NAMES[scenarioOps->difficulty]];
+		return config[playerType][GameConstants::DIFFICULTY_NAMES[scenarioOps->difficulty]];
+	};
+
+	const JsonNode & difficultyAI = getDifficultyNode("ai");
+	const JsonNode & difficultyHuman = getDifficultyNode("human");
+
+	// In roguelike campaigns, AI strength scales with the current stage (1-20).
+	// Scaling uses a linear + quadratic hybrid curve so that early stages already
+	// provide a noticeable challenge while late stages ramp up aggressively.
+	// These are ADDITIVE on top of the base values in difficulty.json.
+	//
+	// These handicaps must be applied BEFORE setDifficulty() because that function
+	// already reads ps.handicap.startBonus when adding starting resources.
+	if(isRoguelike)
+	{
+		const auto currentMap = scenarioOps->campState->currentScenario();
+		const int stage    = currentMap ? currentMap->getNum() : 0;
+		const int maxStage = 20;
+		const int lin = stage;
+		const int sq = stage * stage;
+		const int maxSq = maxStage * maxStage;
+
+		const bool isBoss = currentMap && CampaignState::isBossStage(*currentMap);
+
+		for(auto & elem : scenarioOps->playerInfos)
+		{
+			PlayerSettings & ps = elem.second;
+			if(ps.isControlledByAI())
+			{
+			if(isBoss)
+			{
+				const auto bossType = scenarioOps->campState->getRoguelikeBossType();
+				switch(bossType)
+				{
+					case RoguelikeBossType::SHADOW_LORD:
+						ps.handicap.percentIncome = 80;
+						ps.handicap.percentGrowth = 50;
+						ps.handicap.startBonus[EGameResID::GOLD]    = 120000;
+						ps.handicap.startBonus[EGameResID::WOOD]    = 80;
+						ps.handicap.startBonus[EGameResID::ORE]     = 80;
+						ps.handicap.startBonus[EGameResID::MERCURY] = 40;
+						ps.handicap.startBonus[EGameResID::SULFUR]  = 40;
+						ps.handicap.startBonus[EGameResID::CRYSTAL] = 40;
+						ps.handicap.startBonus[EGameResID::GEMS]    = 40;
+						break;
+					case RoguelikeBossType::COUNCIL_OF_LORDS:
+						ps.handicap.percentIncome = 300;
+						ps.handicap.percentGrowth = 350;
+						ps.handicap.startBonus[EGameResID::GOLD]    = 40000;
+						ps.handicap.startBonus[EGameResID::WOOD]    = 40;
+						ps.handicap.startBonus[EGameResID::ORE]     = 40;
+						ps.handicap.startBonus[EGameResID::MERCURY] = 20;
+						ps.handicap.startBonus[EGameResID::SULFUR]  = 20;
+						ps.handicap.startBonus[EGameResID::CRYSTAL] = 20;
+						ps.handicap.startBonus[EGameResID::GEMS]    = 20;
+						break;
+					case RoguelikeBossType::DARK_MIRROR:
+						ps.handicap.percentIncome = 280;
+						ps.handicap.percentGrowth = 300;
+						ps.handicap.startBonus[EGameResID::GOLD]    = 30000;
+						ps.handicap.startBonus[EGameResID::WOOD]    = 30;
+						ps.handicap.startBonus[EGameResID::ORE]     = 30;
+						ps.handicap.startBonus[EGameResID::MERCURY] = 15;
+						ps.handicap.startBonus[EGameResID::SULFUR]  = 15;
+						ps.handicap.startBonus[EGameResID::CRYSTAL] = 15;
+						ps.handicap.startBonus[EGameResID::GEMS]    = 15;
+						break;
+					case RoguelikeBossType::CRUCIBLE:
+						ps.handicap.percentIncome = 350;
+						ps.handicap.percentGrowth = 400;
+						ps.handicap.startBonus[EGameResID::GOLD]    = 50000;
+						ps.handicap.startBonus[EGameResID::WOOD]    = 50;
+						ps.handicap.startBonus[EGameResID::ORE]     = 50;
+						ps.handicap.startBonus[EGameResID::MERCURY] = 25;
+						ps.handicap.startBonus[EGameResID::SULFUR]  = 25;
+						ps.handicap.startBonus[EGameResID::CRYSTAL] = 25;
+						ps.handicap.startBonus[EGameResID::GEMS]    = 25;
+						break;
+					case RoguelikeBossType::DRAGON_SIEGE:
+						ps.handicap.percentIncome = 800;
+						ps.handicap.percentGrowth = 2000;
+						ps.handicap.startBonus[EGameResID::GOLD]    = 50000;
+						ps.handicap.startBonus[EGameResID::WOOD]    = 50;
+						ps.handicap.startBonus[EGameResID::ORE]     = 50;
+						ps.handicap.startBonus[EGameResID::MERCURY] = 25;
+						ps.handicap.startBonus[EGameResID::SULFUR]  = 25;
+						ps.handicap.startBonus[EGameResID::CRYSTAL] = 25;
+						ps.handicap.startBonus[EGameResID::GEMS]    = 25;
+						break;
+					default:
+						break;
+				}
+			}
+			else
+			{
+				ps.handicap.percentIncome = 100 + lin * 100 / maxStage + sq * 280 / maxSq;
+				ps.handicap.percentGrowth = 110 + lin * 100 / maxStage + sq * 320 / maxSq;
+				ps.handicap.startBonus[EGameResID::GOLD]    = lin * 15000 / maxStage + sq * 50000 / maxSq;
+				ps.handicap.startBonus[EGameResID::WOOD]    = lin * 15 / maxStage + sq * 45 / maxSq;
+				ps.handicap.startBonus[EGameResID::ORE]     = lin * 15 / maxStage + sq * 45 / maxSq;
+				ps.handicap.startBonus[EGameResID::MERCURY] = lin * 8 / maxStage + sq * 22 / maxSq;
+				ps.handicap.startBonus[EGameResID::SULFUR]  = lin * 8 / maxStage + sq * 22 / maxSq;
+				ps.handicap.startBonus[EGameResID::CRYSTAL] = lin * 8 / maxStage + sq * 22 / maxSq;
+				ps.handicap.startBonus[EGameResID::GEMS]    = lin * 8 / maxStage + sq * 22 / maxSq;
+			}
+			}
+		}
+
+		// Stage rules: economy modifiers
+		if(currentMap)
+		{
+			const auto & stageRules = scenarioOps->campState->getStageRules(*currentMap);
+			auto hasStageRule = [&](RoguelikeStageRuleType rule) {
+				return std::find(stageRules.begin(), stageRules.end(), rule) != stageRules.end();
+			};
+
+			for(auto & elem : scenarioOps->playerInfos)
+			{
+				PlayerSettings & ps = elem.second;
+				if(hasStageRule(RoguelikeStageRuleType::CREATURE_GROWTH_HALVED))
+					ps.handicap.percentGrowth = 50;
+
+				if(ps.isControlledByAI())
+				{
+					if(hasStageRule(RoguelikeStageRuleType::AI_EXTRA_GROWTH))
+						ps.handicap.percentGrowth += 100;
+					if(hasStageRule(RoguelikeStageRuleType::AI_INCOME_DOUBLED))
+						ps.handicap.percentIncome *= 2;
+				}
+			}
+		}
+	}
 	
 	auto setDifficulty = [this](PlayerState & state, const JsonNode & json)
 	{
@@ -429,6 +605,243 @@ void CGameState::initDifficulty()
 
 	if (campaign)
 		campaign->initStartingResources();
+}
+
+void CGameState::initRoguelikeArmyBonus()
+{
+	if(!scenarioOps->campState || !scenarioOps->campState->isRoguelikeCampaign())
+		return;
+
+	const auto currentMap = scenarioOps->campState->currentScenario();
+	const int stage    = currentMap ? currentMap->getNum() : 0;
+	const int maxStage = 20;
+
+	if(stage == 0)
+		return;
+
+	// For every AI hero on the map, add extra stacks proportional to the stage.
+	// Each existing stack gets a bonus of  count * stage * MAX_ARMY_BONUS_PCT / (maxStage * 100)
+	// extra units (same creature type).
+	static constexpr int MAX_ARMY_BONUS_PCT = 200; // % of base army added at maxStage
+	for(auto & playerPair : players)
+	{
+		const PlayerState & pState = playerPair.second;
+		if(pState.human)
+			continue;
+
+		for(const CGHeroInstance * heroConst : pState.getHeroes())
+		{
+			CGHeroInstance * hero = const_cast<CGHeroInstance *>(heroConst);
+			// Collect existing stacks first to avoid iterator invalidation
+			std::vector<std::pair<SlotID, std::pair<CreatureID, int>>> toAdd;
+			for(const auto & stackPair : hero->stacks)
+			{
+				const int baseCount = stackPair.second->getCount();
+				const int extra     = baseCount * stage * MAX_ARMY_BONUS_PCT / (maxStage * 100);
+				if(extra > 0)
+					toAdd.emplace_back(stackPair.first, std::make_pair(stackPair.second->getType()->getId(), extra));
+			}
+			for(const auto & entry : toAdd)
+				hero->addToSlot(entry.first, entry.second.first, entry.second.second);
+		}
+	}
+}
+
+void CGameState::initRoguelikeExtraHero(vstd::RNG & randomGenerator)
+{
+	if(!scenarioOps->campState || !scenarioOps->campState->isRoguelikeCampaign())
+		return;
+
+	const auto & campState = *scenarioOps->campState;
+
+	// Check BOTH persistent bonuses (from previous stages) AND the current stage's selected
+	// bonuses for EXTRA_HERO.  The bonus is added to persistentBonuses only after the stage
+	// is completed, so without also checking the current-stage bonuses the extra hero would
+	// never appear in the same stage where the player first chose this reward.
+	bool hasExtraHero = false;
+	for(const auto & pb : campState.getPersistentBonuses())
+		if(pb.getType() == CampaignBonusType::EXTRA_HERO) { hasExtraHero = true; break; }
+
+	if(!hasExtraHero && campState.currentScenario().has_value())
+	{
+		for(const auto & sb : campState.getBonuses(*campState.currentScenario()))
+			if(sb.getType() == CampaignBonusType::EXTRA_HERO) { hasExtraHero = true; break; }
+	}
+
+	// Built-in rule HERO_CAP_2_EXTRA_HERO also grants an extra hero
+	if(!hasExtraHero && campState.hasBuiltInRule(RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO))
+		hasExtraHero = true;
+
+	if(!hasExtraHero)
+		return;
+
+	// Find the human player and their main town position.
+	PlayerColor humanPlayer = PlayerColor::NEUTRAL;
+	for(auto & elem : players)
+		if(elem.second.human) { humanPlayer = elem.first; break; }
+	if(humanPlayer == PlayerColor::NEUTRAL)
+		return;
+
+	const auto & playerInfo = map->players[humanPlayer.getNum()];
+	if(!playerInfo.hasMainTown)
+		return;
+
+	// Resolve the town's actual visitable position so we can find a nearby tile for the extra
+	// hero that does NOT coincide with the main hero (which is already at the town gate).
+	// Two heroes sharing the same visitablePos causes an assert in initVisitingAndGarrisonedHeroes.
+	int3 townVisitablePos = playerInfo.posOfMainTown;
+	for(const auto & townID : map->getAllTowns())
+	{
+		auto town = getTown(townID);
+		if(town->anchorPos() == playerInfo.posOfMainTown)
+		{
+			townVisitablePos = town->visitablePos();
+			break;
+		}
+	}
+
+	// Find the nearest passable, non-blocked, non-visitable tile adjacent to the town gate
+	// that does not already host a hero AND is reachable (connected) back to the town.
+	// We first BFS from the town's visitable position to build a reachability set, then
+	// accept only candidates that are inside that set — this prevents placing the extra
+	// hero in a pocket it can never escape from.
+	auto heroAtPos = [&](const int3 & pos) -> bool
+	{
+		for(const auto & heroID : map->getHeroesOnMap())
+			if(getHero(heroID)->visitablePos() == pos)
+				return true;
+		return false;
+	};
+
+	// BFS reachability from townVisitablePos (surface z=0 only).
+	// A tile is walkable when its terrain is passable AND it is either the town gate
+	// (always open) or has no non-monster blocking objects.
+	const int W = map->width;
+	const int H = map->height;
+	std::vector<bool> reachableFromTown(W * H, false);
+	{
+		static constexpr std::array<std::pair<int,int>, 8> dirs8 = {{
+			{-1,-1},{0,-1},{1,-1},
+			{-1, 0},       {1, 0},
+			{-1, 1},{0, 1},{1, 1}
+		}};
+
+		auto isWalkable = [&](const int3 & pos) -> bool
+		{
+			if(pos == townVisitablePos) return true; // town gate is always open
+			const TerrainTile & t = map->getTile(pos);
+			if(!t.getTerrain() || !t.getTerrain()->isPassable()) return false;
+			if(!t.isLand()) return false;
+			for(const auto & objId : t.blockingObjects)
+			{
+				const auto * obj = map->getObject(objId);
+				if(!obj) continue;
+				if(obj->ID != Obj::MONSTER && obj->ID != Obj::RANDOM_MONSTER)
+					return false;
+			}
+			return true;
+		};
+
+		std::queue<int3> bfsQ;
+		if(isWalkable(townVisitablePos))
+		{
+			reachableFromTown[townVisitablePos.y * W + townVisitablePos.x] = true;
+			bfsQ.push(townVisitablePos);
+		}
+		while(!bfsQ.empty())
+		{
+			const int3 cur = bfsQ.front();
+			bfsQ.pop();
+			for(const auto & [dx, dy] : dirs8)
+			{
+				const int nx = cur.x + dx;
+				const int ny = cur.y + dy;
+				if(nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+				if(reachableFromTown[ny * W + nx]) continue;
+				const int3 nb(nx, ny, 0);
+				if(!isWalkable(nb)) continue;
+				reachableFromTown[ny * W + nx] = true;
+				bfsQ.push(nb);
+			}
+		}
+	}
+
+	int3 extraHeroPos = townVisitablePos; // fallback
+	bool foundFree = false;
+	for(int radius = 1; radius <= 5 && !foundFree; ++radius)
+	{
+		for(int dx = -radius; dx <= radius && !foundFree; ++dx)
+		{
+			for(int dy = -radius; dy <= radius && !foundFree; ++dy)
+			{
+				if(std::abs(dx) + std::abs(dy) != radius)
+					continue; // only test the Manhattan ring of this radius
+				const int3 candidate = townVisitablePos + int3(dx, dy, 0);
+				if(!map->isInTheMap(candidate))
+					continue;
+				const TerrainTile & tile = map->getTile(candidate);
+				if(tile.blocked() || !tile.isLand() || !tile.getTerrain()->isPassable())
+					continue;
+				if(tile.visitable())
+					continue; // skip tiles occupied by map objects (towns, etc.)
+				if(heroAtPos(candidate))
+					continue;
+				// Reject positions not connected back to the town.
+				if(!reachableFromTown[candidate.y * W + candidate.x])
+					continue;
+				extraHeroPos = candidate;
+				foundFree = true;
+			}
+		}
+	}
+	if(!foundFree)
+		logGlobal->warn("initRoguelikeExtraHero: no reachable free tile found near town %s — using fallback at town gate", townVisitablePos.toString());
+
+	// Use fixed hero from EXTRA_HERO_FIXED_CHOICE if chosen; otherwise pick random.
+	HeroTypeID extraHeroType;
+	HeroTypeID fixedChoice = HeroTypeID::NONE;
+	for(const auto & pb : campState.getPersistentBonuses())
+		if(pb.getType() == CampaignBonusType::EXTRA_HERO_FIXED_CHOICE)
+			{ fixedChoice = pb.getValue<CampaignBonusExtraHeroFixedChoice>().hero; break; }
+	if(!fixedChoice.hasValue() && campState.currentScenario().has_value())
+		for(const auto & sb : campState.getBonuses(*campState.currentScenario()))
+			if(sb.getType() == CampaignBonusType::EXTRA_HERO_FIXED_CHOICE)
+				{ fixedChoice = sb.getValue<CampaignBonusExtraHeroFixedChoice>().hero; break; }
+
+	if(fixedChoice.hasValue())
+		extraHeroType = fixedChoice;
+	else
+	{
+		try
+		{
+			extraHeroType = pickUnusedHeroTypeRandomly(randomGenerator, humanPlayer);
+		}
+		catch(...)
+		{
+			logGlobal->warn("initRoguelikeExtraHero: no free hero available for extra hero bonus");
+			return;
+		}
+	}
+
+	roguelikeExtraHeroType = extraHeroType;
+	logGlobal->info("initRoguelikeExtraHero: placing extra hero {} for player {} at {}",
+		extraHeroType.toHeroType()->getNameTranslated(), humanPlayer.toString(), extraHeroPos.toString());
+
+	// Place the extra hero directly (bypass placeStartingHero's town-anchor conversion since
+	// we already resolved the position ourselves).
+	auto hero = map->tryTakeFromHeroPool(extraHeroType);
+	if(!hero)
+	{
+		auto handler = LIBRARY->objtypeh->getHandlerFor(Obj::HERO, extraHeroType.toHeroType()->heroClass->getIndex());
+		auto object  = handler->create(this, handler->getTemplates().front());
+		hero = std::dynamic_pointer_cast<CGHeroInstance>(object);
+		hero->ID = Obj::HERO;
+		hero->setHeroType(extraHeroType);
+		assert(hero->appearance != nullptr);
+	}
+	hero->tempOwner = humanPlayer;
+	hero->setAnchorPos(extraHeroPos + hero->getVisitableOffset());
+	map->getEditManager()->insertObject(hero);
 }
 
 void CGameState::initGrailPosition(vstd::RNG & randomGenerator)
@@ -532,8 +945,24 @@ void CGameState::initOwnedObjects()
 void CGameState::initPlayerStates()
 {
 	logGlobal->debug("\tCreating player entries in gs");
+
+	logGlobal->info("initPlayerStates: playerInfos has %d entries, map has %d player slots",
+		static_cast<int>(scenarioOps->playerInfos.size()), PlayerColor::PLAYER_LIMIT_I);
+	for(int i = 0; i < PlayerColor::PLAYER_LIMIT_I; ++i)
+	{
+		const auto & mp = map->players[i];
+		if(mp.canHumanPlay || mp.canComputerPlay)
+			logGlobal->info("  map->players[%d]: human=%d cpu=%d team=%d factions=%d",
+				i, mp.canHumanPlay ? 1 : 0, mp.canComputerPlay ? 1 : 0,
+				mp.team.getNum(), static_cast<int>(mp.allowedFactions.size()));
+	}
+
 	for(auto & elem : scenarioOps->playerInfos)
 	{
+		const auto & mp = map->players[elem.first.getNum()];
+		if(!mp.canHumanPlay && !mp.canComputerPlay)
+			logGlobal->warn("initPlayerStates: playerInfos has color %d but map has NO active player at that index!", elem.first.getNum());
+
 		players.try_emplace(elem.first, this);
 		PlayerState & p = players.at(elem.first);
 		p.color=elem.first;
@@ -669,7 +1098,10 @@ void CGameState::initHeroes(IGameRandomizer & gameRandomizer)
 		heroesPool->setAvailability(elem.heroId, elem.players);
 
 	if (campaign)
-		campaign->initHeroes();
+	{
+		campaign->recordRoguelikeFixedHeroArmy();
+		campaign->initHeroes(gameRandomizer);
+	}
 }
 
 void CGameState::initFogOfWar()
@@ -694,6 +1126,79 @@ void CGameState::initFogOfWar()
 				elem.second.fogOfWarMap[tile] = 1;
 			}
 		}
+	}
+}
+
+void CGameState::initRoguelikeStageVision()
+{
+	if(!scenarioOps->campState || !scenarioOps->campState->isRoguelikeCampaign())
+		return;
+
+	const auto currentMap = scenarioOps->campState->currentScenario();
+	if(!currentMap)
+		return;
+
+	const auto & rules = scenarioOps->campState->getStageRules(*currentMap);
+	bool aiFullVision = std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::AI_FULL_VISION) != rules.end();
+
+	if(CampaignState::isBossStage(*currentMap)
+		&& scenarioOps->campState->getRoguelikeBossType() == RoguelikeBossType::COUNCIL_OF_LORDS)
+		aiFullVision = true;
+
+	if(aiFullVision)
+	{
+		for(auto & [teamId, teamState] : teams)
+		{
+			bool hasHuman = false;
+			for(const auto & player : teamState.players)
+			{
+				auto * ps = getPlayerState(player);
+				if(ps && ps->isHuman())
+					hasHuman = true;
+			}
+			if(hasHuman)
+				continue;
+
+			for(int z = 0; z < map->levels(); ++z)
+				for(int y = 0; y < map->height; ++y)
+					for(int x = 0; x < map->width; ++x)
+						teamState.fogOfWarMap[int3(x, y, z)] = 1;
+		}
+		logGlobal->info("  AI_FULL_VISION: revealed entire map for AI teams");
+	}
+
+	if(scenarioOps->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::OBELISK_SIGHT_MOVEMENT_CAP))
+	{
+		for(auto & [teamId, teamState] : teams)
+		{
+			bool hasHuman = false;
+			for(const auto & player : teamState.players)
+			{
+				auto * ps = getPlayerState(player);
+				if(ps && ps->isHuman())
+					hasHuman = true;
+			}
+			if(!hasHuman)
+				continue;
+
+			for(const auto & obj : map->objects)
+			{
+				if(!obj || obj->ID != Obj::OBELISK)
+					continue;
+				int3 pos = obj->visitablePos();
+				constexpr int radius = 2;
+				for(int dx = -radius; dx <= radius; ++dx)
+				{
+					for(int dy = -radius; dy <= radius; ++dy)
+					{
+						int3 tilePos(pos.x + dx, pos.y + dy, pos.z);
+						if(map->isInTheMap(tilePos))
+							teamState.fogOfWarMap[tilePos] = 1;
+					}
+				}
+			}
+		}
+		logGlobal->info("  OBELISK_SIGHT_MOVEMENT_CAP: obelisk area revealed for human teams");
 	}
 }
 
@@ -1350,7 +1855,11 @@ bool CGameState::checkForVictory(const PlayerColor & player, const EventConditio
 		case EventCondition::DAYS_WITHOUT_TOWN:
 		{
 			if (p->daysWithoutCastle)
-				return p->daysWithoutCastle >= condition.value;
+			{
+				// AI players lose after 5 days without a town; humans keep the standard 7.
+				const int threshold = p->human ? condition.value : 5;
+				return p->daysWithoutCastle >= threshold;
+			}
 			else
 				return false;
 		}

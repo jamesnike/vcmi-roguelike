@@ -1167,5 +1167,34 @@
 
 	"mapLayer.core.surface.name" : "Surface",
 	"mapLayer.core.underground.name" : "Underground",
-	"mapLayer.core.unknown.name" : "Unknown"
+	"mapLayer.core.unknown.name" : "Unknown",
+
+	"vcmi.roguelike.quickDominanceWin.label" : "Quick Dominance Win",
+	"vcmi.roguelike.quickDominanceWin.hover" : "Quick Dominance Win",
+	"vcmi.roguelike.quickDominanceWin.help"  : "{Quick Dominance Win}\n\nAfter 2 weeks, if your strongest hero + army exceeds 200% of the AI's best army strength, you win instantly.",
+
+	"vcmi.roguelike.builtInRule.1"  : "Gold Prospector: Starting gold x1/4. Capturing any mine instantly grants 2000 gold.",
+	"vcmi.roguelike.builtInRule.2"  : "Battle March: Movement halved. Each battle (hero or neutral) grants +1000 movement.",
+	"vcmi.roguelike.builtInRule.3"  : "Steady Economy: Daily gold income fixed at 4000. Gold income bonuses ignored. Monday Gold Reserve still applies.",
+	"vcmi.roguelike.builtInRule.4"  : "Glass Cannon Mage: Start with Adv Air + Earth magic + random Tome (Air/Earth). Own troops take double damage.",
+	"vcmi.roguelike.builtInRule.5"  : "Spartan Camp: Fewer starting town buildings = cheaper recruitment (0 buildings = 5% cost, +12% per building).",
+	"vcmi.roguelike.builtInRule.6"  : "Barracks Commander: Only dwelling buildings can be built (no dependencies). Town creatures +50%.",
+	"vcmi.roguelike.builtInRule.7"  : "Dimension Walker: Movement x1/3. All heroes know Dimension Door (1/3 mana cost). Secondary skill reward rate doubled.",
+	"vcmi.roguelike.builtInRule.8"  : "Gladiator: Dominance victory +1 life (cap 5). Non-dominance win -1 life. Friendly wall damage doubled. Creature growth -25%.",
+	"vcmi.roguelike.builtInRule.9"  : "One-Stack Army: Heroes have only 1 army slot. Creature growth +50%. Carried creature stats +50% (ATK/DEF/DMG/HP).",
+	"vcmi.roguelike.builtInRule.10" : "Portal Tax: Portals/gates cost 15% army. Heroes know Town Portal (1/3 cost) + Basic Earth Magic.",
+	"vcmi.roguelike.builtInRule.11" : "Investor: Daily gold income doubled. Zero creature growth for the first week.",
+	"vcmi.roguelike.builtInRule.12" : "Conqueror: Capturing a town claims all mines in its zone. Starting resources (excl. gold) set to 0. Resource income +60%.",
+	"vcmi.roguelike.builtInRule.13" : "Monster Hunter: Neutrals have permanent Prayer, double HP, tier+1. 50% chance to drop an artifact on kill.",
+	"vcmi.roguelike.builtInRule.14" : "Arcane Dominion: Spell damage doubled. Creature damage halved. Start with a random spell damage orb.",
+	"vcmi.roguelike.builtInRule.15" : "Eagle Eye: Start with Fly spell (1/3 cost) + Basic Air Magic. After week 2, creature growth becomes 0.",
+	"vcmi.roguelike.builtInRule.16" : "Dynamic Duo: Hero cap is 2. Start with an extra hero + Basic Learning.",
+	"vcmi.roguelike.builtInRule.17" : "Empire Builder: Base creature growth -40%. Each town owned adds +40% growth.",
+	"vcmi.roguelike.builtInRule.18" : "Pyromancer: Basic Fire Magic + Fire spellbook + Knowledge +2. Other magic schools disabled.",
+	"vcmi.roguelike.builtInRule.19" : "Hydromancer: Basic Water Magic + Water spellbook + Knowledge +2. Other magic schools disabled.",
+	"vcmi.roguelike.builtInRule.20" : "Brute Force: Campaign ATK/DEF primary skill bonuses doubled. SP/KN total halved. Double ATK/DEF rewards can appear twice; Double SP/KN rewards removed.",
+	"vcmi.roguelike.builtInRule.21" : "Blitz Rush: No ranged creatures allowed. All creature speed +2. Attacks cannot be retaliated.",
+	"vcmi.roguelike.builtInRule.22" : "Archer's Creed: Only ranged creatures allowed. Main hero gets Basic Archery + Golden Bow.",
+	"vcmi.roguelike.builtInRule.23" : "Dragon Lord: Start with 1 Azure Dragon. Normal recruitment and growth.",
+	"vcmi.roguelike.builtInRule.24" : "Obelisk Vision: Area around all obelisks revealed at start. Daily movement capped at 1500."
 }

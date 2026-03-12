@@ -1513,6 +1513,7 @@ void CCastleInterface::updateGarrisons()
 	garr->recreateSlots();
 	heroes->update();
 
+	recreateIcons();
 	redraw();
 }
 
@@ -1576,7 +1577,39 @@ void CCastleInterface::removeBuilding(BuildingID bid)
 void CCastleInterface::recreateIcons()
 {
 	OBJECT_CONSTRUCTION;
-	size_t iconIndex = town->getTown()->clientInfo.icons[town->hasFort()][town->built >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP)];
+	int buildCap = GAME->interface()->cb->getSettings().getInteger(EGameSettings::TOWNS_BUILDINGS_PER_TURN_CAP);
+	const auto * si = GAME->interface()->cb->getStartInfo();
+	if(si && si->campState && si->campState->isRoguelikeCampaign())
+	{
+		const int32_t startID = si->campState->getRoguelikeStartingTownObjectID();
+		if(startID >= 0 && town->id.getNum() == startID)
+		{
+			const HeroTypeID mainHeroType = si->campState->getLockedHero();
+			auto isMainHero = [&](const CGHeroInstance * h) {
+				return h && mainHeroType.hasValue() && h->getHeroTypeID() == mainHeroType;
+			};
+			if(isMainHero(town->getGarrisonHero()) || isMainHero(town->getVisitingHero()))
+				buildCap += 1;
+
+			bool extraHeroExtraBuild = false;
+			for(const auto & b : si->campState->getPersistentBonuses())
+				if(b.getType() == CampaignBonusType::EXTRA_HERO_EXTRA_BUILD)
+				{ extraHeroExtraBuild = true; break; }
+			if(!extraHeroExtraBuild && si->campState->currentScenario().has_value())
+				for(const auto & b : si->campState->getBonuses(*si->campState->currentScenario()))
+					if(b.getType() == CampaignBonusType::EXTRA_HERO_EXTRA_BUILD)
+					{ extraHeroExtraBuild = true; break; }
+
+			if(extraHeroExtraBuild)
+			{
+				const auto * garrison = town->getGarrisonHero();
+				const auto * visiting = town->getVisitingHero();
+				if((garrison && !isMainHero(garrison)) || (visiting && !isMainHero(visiting)))
+					buildCap += 1;
+			}
+		}
+	}
+	size_t iconIndex = town->getTown()->clientInfo.icons[town->hasFort()][town->built >= buildCap];
 
 	icon->setFrame(iconIndex);
 	TResources townIncome = town->dailyIncome();
@@ -1819,16 +1852,17 @@ CBuildWindow::CBuildWindow(const CGTownInstance *Town, const CBuilding * Buildin
 	description = std::make_shared<CTextBox>(building->getDescriptionTranslated(), Rect(33, 135, 329, 67), 0, FONT_MEDIUM, ETextAlignment::CENTER);
 	stateText = std::make_shared<CTextBox>(getTextForState(state), Rect(33, 216, 329, 67), 0, FONT_SMALL, ETextAlignment::CENTER);
 
-	//Create components for all required resources
+	//Create components for all required resources (uses discounted cost if applicable)
 	std::vector<std::shared_ptr<CComponent>> components;
+	const TResources actualCost = town->getBuildingCost(building->bid);
 
 	for(GameResID i : LIBRARY->resourceTypeHandler->getAllObjects())
 	{
-		if(building->resources[i])
+		if(actualCost[i])
 		{
 			MetaString message;
 			int resourceAmount = GAME->interface()->cb->getResourceAmount(i);
-			bool canAfford = resourceAmount >= building->resources[i];
+			bool canAfford = resourceAmount >= actualCost[i];
 
 			if(!canAfford && state != EBuildingState::ALREADY_PRESENT && settings["general"]["enableUiEnhancements"].Bool())
 			{
@@ -1838,7 +1872,7 @@ CBuildWindow::CBuildWindow(const CGTownInstance *Town, const CBuilding * Buildin
 			else
 				message.appendRawString("%d");
 
-			message.replaceNumber(building->resources[i]);
+			message.replaceNumber(actualCost[i]);
 			components.push_back(std::make_shared<CComponent>(ComponentType::RESOURCE, i, message.toString(), CComponent::small));
 		}
 	}
@@ -2059,7 +2093,7 @@ CFortScreen::RecruitArea::RecruitArea(int posX, int posY, const CGTownInstance *
 		buildingIcon = std::make_shared<CAnimImage>(town->getTown()->clientInfo.buildingsIcons, getMyBuilding()->bid, 0, 4, 21);
 		buildingName = std::make_shared<CLabel>(78, 101, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, getMyBuilding()->getNameTranslated(), 152);
 
-		if(town->hasBuilt(getMyBuilding()->bid))
+		if(town->hasBuilt(getMyBuilding()->bid) || (!town->creatures[level].second.empty() && town->creatures[level].first > 0))
 		{
 			ui32 available = town->creatures[level].first;
 			std::string availableText = LIBRARY->generaltexth->allTexts[217]+ std::to_string(available);

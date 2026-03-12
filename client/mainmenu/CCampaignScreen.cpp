@@ -41,6 +41,16 @@
 #include "../../lib/spells/CSpellHandler.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
 
+namespace
+{
+bool campaignExistsOrVirtual(const std::string & filename)
+{
+	if(boost::istarts_with(filename, "virtual:"))
+		return true;
+	return CResourceHandler::get()->existsResource(ResourcePath(filename, EResType::CAMPAIGN));
+}
+}
+
 CCampaignScreen::CCampaignScreen(const JsonNode & config, std::string name)
 	: CWindowObject(BORDERED), campaignSet(name)
 {
@@ -155,7 +165,7 @@ CCampaignScreen::CCampaignButton::CCampaignButton(const JsonNode & config, const
 
 	status = CCampaignScreen::ENABLED;
 
-	if(CResourceHandler::get()->existsResource(ResourcePath(campFile, EResType::CAMPAIGN)))
+	if(campaignExistsOrVirtual(campFile))
 	{
 		auto header = CampaignHandler::getHeader(campFile);
 		hoverText = header->getNameTranslated();
@@ -242,7 +252,7 @@ void CCampaignScreen::updateCampaignButtons(const JsonNode & parentConfig)
 		else
 			campButtons[i]->disable();
 
-		if(!CResourceHandler::get()->existsResource(ResourcePath(campaigns[i]["file"].String(), EResType::CAMPAIGN)))
+		if(!campaignExistsOrVirtual(campaigns[i]["file"].String()))
 		{
 			campButtons[i]->disable();
 			logGlobal->warn("Campaign %s doesn't exist", campaigns[i]["file"].String());

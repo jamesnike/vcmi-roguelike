@@ -123,6 +123,48 @@ struct DLL_LINKAGE LobbyRestartGame : public CLobbyPackToPropagate
 	}
 };
 
+struct DLL_LINKAGE LobbyCampaignAction : public CLobbyPackToPropagate
+{
+	enum class EAction : ui8
+	{
+		NONE = 0,
+		ABANDON_STAGE = 1,
+		COMPLETE_STAGE_DEV = 2,
+		REFRESH_BONUSES = 3, // re-generate roguelike bonuses after draft is locked
+		REMOVE_PERSISTENT_BONUS = 4, // permanently remove one persistent bonus by index (army overflow discard)
+		APPLY_ARMY_OVERFLOW_RESOLUTION = 5, // batch: remove some bonuses + add EXCLUDE_CREATURE entries
+		AUTO_ADVENTURE = 6, // roguelike: skip stage via probability roll (lobby-only, no gameplay required)
+		AUTO_ADVENTURE_INGAME = 7, // roguelike: skip stage via probability roll from in-game adventure options
+	} action = EAction::NONE;
+
+	int bonusIndex = -1; // used by REMOVE_PERSISTENT_BONUS
+
+	// used by APPLY_ARMY_OVERFLOW_RESOLUTION
+	std::vector<int> removeBonusIndices;
+	std::vector<CreatureID> excludeCreatures;
+
+	bool autoAdventureWon = false; // set by server for AUTO_ADVENTURE response
+	int  autoAdventureLivesLeft = -1; // set by server: lives remaining after AUTO_ADVENTURE loss
+	std::vector<int> autoAdventureBonusIds; // client → server: selected bonus IDs for AUTO_ADVENTURE
+	bool autoAdventureFallbackToManual = false; // if true, on loss don't spend life / reset — start the game normally instead
+	bool autoAdventureForceDefeat = false; // client → server: skip the roll, treat as a loss (used when player abandons the fallback)
+
+	void visitTyped(ICPackVisitor & visitor) override;
+
+	template <typename Handler> void serialize(Handler &h)
+	{
+		h & action;
+		h & bonusIndex;
+		h & removeBonusIndices;
+		h & excludeCreatures;
+		h & autoAdventureWon;
+		h & autoAdventureLivesLeft;
+		h & autoAdventureBonusIds;
+		h & autoAdventureFallbackToManual;
+		h & autoAdventureForceDefeat;
+	}
+};
+
 struct DLL_LINKAGE LobbyPrepareStartGame : public CLobbyPackToPropagate
 {
 	void visitTyped(ICPackVisitor & visitor) override;
@@ -233,12 +275,29 @@ struct DLL_LINKAGE LobbySetCampaignMap : public CLobbyPackToServer
 struct DLL_LINKAGE LobbySetCampaignBonus : public CLobbyPackToServer
 {
 	int bonusId = -1;
+	std::vector<int> bonusIds;
+	// When bonusIds contains an index referring to EXTRA_HERO_FIXED_CHOICE, this maps that index to the chosen HeroTypeID.
+	std::map<int, HeroTypeID> extraHeroFixedChoiceByIndex;
+	// When bonusIds contains an index referring to DOUBLE_CREATURE_STACK, this maps that index to the chosen CreatureID.
+	std::map<int, CreatureID> extraCreatureChoiceByIndex;
+	// When bonusIds contains an index referring to a tier-based doubling bonus
+	// (DOUBLE_CREATURE_GROWTH / DOUBLE_TOWN_CREATURES / DOUBLE_CREATURE_BUFF),
+	// this maps that bonus index to the chosen tier (1-7).
+	std::map<int, int32_t> extraTierChoiceByIndex;
 
 	void visitTyped(ICPackVisitor & visitor) override;
 
 	template <typename Handler> void serialize(Handler &h)
 	{
 		h & bonusId;
+		h & bonusIds;
+		if(h.version >= ESerializationVersion::ROGUELIKE_EXTRA_HERO_BONUSES)
+			h & extraHeroFixedChoiceByIndex;
+		if(h.version >= ESerializationVersion::ROGUELIKE_DOUBLING_BONUSES)
+		{
+			h & extraCreatureChoiceByIndex;
+			h & extraTierChoiceByIndex;
+		}
 	}
 };
 
@@ -356,6 +415,42 @@ struct DLL_LINKAGE LobbySetDifficulty : public CLobbyPackToServer
 	template <typename Handler> void serialize(Handler &h)
 	{
 		h & difficulty;
+	}
+};
+
+struct DLL_LINKAGE LobbySetRoguelikeQuickDominance : public CLobbyPackToServer
+{
+	bool enabled = true;
+
+	void visitTyped(ICPackVisitor & visitor) override;
+
+	template <typename Handler> void serialize(Handler & h)
+	{
+		h & enabled;
+	}
+};
+
+struct DLL_LINKAGE LobbySetRoguelikeAutoAdventure : public CLobbyPackToServer
+{
+	bool enabled = false;
+
+	void visitTyped(ICPackVisitor & visitor) override;
+
+	template <typename Handler> void serialize(Handler & h)
+	{
+		h & enabled;
+	}
+};
+
+struct DLL_LINKAGE LobbySetRoguelikeBuiltInRule : public CLobbyPackToServer
+{
+	uint8_t ruleIndex = 0; // index into builtInRuleCandidates
+
+	void visitTyped(ICPackVisitor & visitor) override;
+
+	template <typename Handler> void serialize(Handler & h)
+	{
+		h & ruleIndex;
 	}
 };
 

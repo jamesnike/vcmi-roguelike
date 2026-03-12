@@ -16,6 +16,9 @@
 
 #include "../adventureMap/AdventureMapInterface.h"
 #include "../GameEngine.h"
+#include "../GameInstance.h"
+#include "../CPlayerInterface.h"
+#include "../PlayerLocalState.h"
 #include "../gui/CursorHandler.h"
 #include "../gui/MouseButton.h"
 #include "../render/IScreenHandler.h"
@@ -84,6 +87,9 @@ void MapViewActions::closePopupWindow(bool alreadyClosed)
 {
 	if(alreadyClosed)
 		dragActive = false;
+
+	if(GAME->interface() && GAME->interface()->localState)
+		GAME->interface()->localState->clearEnemyReachability();
 }
 
 void MapViewActions::mouseMoved(const Point & cursorPosition, const Point & lastUpdateDistance)

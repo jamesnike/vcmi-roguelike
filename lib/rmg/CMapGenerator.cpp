@@ -134,6 +134,7 @@ std::unique_ptr<CMap> CMapGenerator::generate()
 		map->addModificators();
 		Load::Progress::step(3);
 		fillZones();
+		verifyConnectivity();
 		//updated guarded tiles will be calculated in CGameState::initMapObjects()
 		map->getZones().clear();
 
@@ -337,6 +338,175 @@ void CMapGenerator::genZones()
 	roadRandomizer.dropRandomRoads(rand.get());
 
 	logGlobal->info("Zones generated successfully");
+}
+
+void CMapGenerator::verifyConnectivity() const
+{
+	const CMap & cmap = map->getMap(this);
+	const int W = cmap.width;
+	const int H = cmap.height;
+
+	// Resource types that must be reachable from every town.
+	// Underground zones (z>0) are skipped: they are connected via portals/gates
+	// that a tile-level BFS cannot cross, so checking them yields only false positives.
+	static const std::set<MapObjectID> resourceTypes = {
+		Obj::MINE,
+		Obj::ABANDONED_MINE,
+		Obj::LEARNING_STONE,
+		Obj::TREE_OF_KNOWLEDGE,
+		Obj::SCHOOL_OF_WAR,
+		Obj::SCHOOL_OF_MAGIC,
+		Obj::PANDORAS_BOX,
+		Obj::WITCH_HUT,
+		Obj::SEER_HUT,
+		Obj::SHRINE_OF_MAGIC_INCANTATION,
+		Obj::SHRINE_OF_MAGIC_GESTURE,
+		Obj::SHRINE_OF_MAGIC_THOUGHT,
+	};
+
+	// --- Collect surface (z=0) towns and resource targets ---
+	std::vector<int3> towns;
+	std::vector<std::pair<int3, std::string>> resources; // pos + type name
+
+	for (const auto & obj : cmap.objects)
+	{
+		if (!obj) continue;
+		const int3 pos = obj->visitablePos();
+		if (pos.z != 0) continue;
+		if (obj->ID == Obj::TOWN)
+			towns.push_back(pos);
+		else if (resourceTypes.count(obj->ID))
+			resources.emplace_back(pos, obj->getTypeName());
+	}
+
+	const int nTowns     = static_cast<int>(towns.size());
+	const int nResources = static_cast<int>(resources.size());
+
+	logGlobal->info("RMG verifyConnectivity: %d town(s), %d resource(s) on surface z=0",
+		nTowns, nResources);
+
+	if (nTowns == 0 || (nTowns == 1 && nResources == 0))
+	{
+		logGlobal->info("RMG verifyConnectivity: nothing to check — skipping");
+		return;
+	}
+
+	// --- Build set of all strategic entrance tiles ---
+	// Heroes visit objects by standing on their visitablePos. Even if an object's
+	// footprint marks that tile as "blocking", the tile IS physically accessible —
+	// the BFS must treat it as traversable.
+	std::unordered_set<int3> entranceTiles;
+	for (const auto & pos : towns)
+		entranceTiles.insert(pos);
+	for (const auto & [pos, _] : resources)
+		entranceTiles.insert(pos);
+
+	// --- Traversability predicate (inlined for speed) ---
+	// A tile is traversable when terrain is passable AND
+	// it is either a strategic entrance or has no non-monster blocking objects.
+	auto isTraversable = [&](int x, int y) -> bool
+	{
+		const int3 pos(x, y, 0);
+		const TerrainTile & tile = cmap.getTile(pos);
+		if (!tile.entrableTerrain()) return false;
+		if (entranceTiles.count(pos)) return true;
+		for (const auto & objId : tile.blockingObjects)
+		{
+			const auto * b = cmap.getObject(objId);
+			if (!b) continue;
+			if (b->ID != Obj::MONSTER && b->ID != Obj::RANDOM_MONSTER)
+				return false;
+		}
+		return true;
+	};
+
+	// 8-directional movement on z=0 only
+	static constexpr std::array<std::pair<int,int>, 8> dirs8 = {{
+		{-1,-1},{0,-1},{1,-1},
+		{-1, 0},       {1, 0},
+		{-1, 1},{0, 1},{1, 1}
+	}};
+
+	// --- Single BFS from the first town ---
+	// Seed: towns[0].  Targets: all other towns + all resources.
+	// If any target is unreachable the map is rejected and regenerated.
+	// This also catches a "dead-end" town: if towns[0] itself is surrounded by
+	// impassable tiles the BFS cannot expand and every other target stays unvisited.
+	std::vector<bool> visited(W * H, false);
+
+	// Build target set: all towns except the seed + all resources.
+	std::unordered_set<int3> targetSet;
+	for (int i = 1; i < nTowns; ++i)
+		targetSet.insert(towns[i]);
+	for (const auto & [pos, _] : resources)
+		targetSet.insert(pos);
+
+	int remaining = static_cast<int>(targetSet.size());
+
+	const int3 & seed = towns[0];
+	visited[seed.y * W + seed.x] = true;
+	std::queue<int3> bfsQueue;
+	bfsQueue.push(seed);
+
+	while (!bfsQueue.empty() && remaining > 0)
+	{
+		const int3 cur = bfsQueue.front();
+		bfsQueue.pop();
+
+		for (const auto & [dx, dy] : dirs8)
+		{
+			const int nx = cur.x + dx;
+			const int ny = cur.y + dy;
+			if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+			if (visited[ny * W + nx]) continue;
+			if (!isTraversable(nx, ny)) continue;
+
+			visited[ny * W + nx] = true;
+			bfsQueue.push(int3(nx, ny, 0));
+
+			if (targetSet.count(int3(nx, ny, 0)) && --remaining == 0)
+				break; // all targets found — early exit
+		}
+	}
+
+	logGlobal->info("RMG verifyConnectivity: BFS done — %d target(s) unreachable", remaining);
+
+	if (remaining == 0)
+	{
+		logGlobal->info("RMG verifyConnectivity: ALL PASSED (%d towns + %d resources reachable)",
+			nTowns, nResources);
+		return;
+	}
+
+	// Report the first unreachable target and throw to trigger regeneration.
+	for (int i = 1; i < nTowns; ++i)
+	{
+		const int3 & pos = towns[i];
+		if (!visited[pos.y * W + pos.x])
+		{
+			logGlobal->error("RMG verifyConnectivity: FAIL — town at (%d,%d,0) unreachable from seed town (%d,%d,0)",
+				pos.x, pos.y, seed.x, seed.y);
+			throw rmgException(boost::str(boost::format(
+				"Connectivity check failed: town at (%d,%d,0) is not reachable from the starting town")
+				% pos.x % pos.y));
+		}
+	}
+	for (const auto & [pos, typeName] : resources)
+	{
+		if (!visited[pos.y * W + pos.x])
+		{
+			logGlobal->error("RMG verifyConnectivity: FAIL — %s at (%d,%d,0) unreachable from seed town (%d,%d,0)",
+				typeName, pos.x, pos.y, seed.x, seed.y);
+			throw rmgException(boost::str(boost::format(
+				"Connectivity check failed: %s at (%d,%d,0) is not reachable from the starting town")
+				% typeName % pos.x % pos.y));
+		}
+	}
+	// Fallback: seed town itself is isolated (no traversable neighbours).
+	logGlobal->error("RMG verifyConnectivity: FAIL — seed town at (%d,%d,0) is a dead end", seed.x, seed.y);
+	throw rmgException(boost::str(boost::format(
+		"Connectivity check failed: seed town at (%d,%d,0) has no traversable exit")
+		% seed.x % seed.y));
 }
 
 void CMapGenerator::addWaterTreasuresInfo()

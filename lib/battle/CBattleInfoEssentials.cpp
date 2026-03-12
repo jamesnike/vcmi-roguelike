@@ -307,8 +307,12 @@ bool CBattleInfoEssentials::battleCanFlee(const PlayerColor & player) const
 	if(!myHero)
 		return false;
 
-	//eg. one of heroes is wearing shackles of war
+	//eg. one of heroes is wearing shackles of war (requires enemy hero)
 	if(myHero->hasBonusOfType(BonusType::BATTLE_NO_FLEEING) && battleHasHero(otherSide(side)))
+		return false;
+
+	// campaign-sourced no-flee works against all opponents including neutrals
+	if(myHero->hasBonus(Selector::type()(BonusType::BATTLE_NO_FLEEING).And(Selector::sourceTypeSel(BonusSource::CAMPAIGN_BONUS))))
 		return false;
 
 	//cannot flee after casting spell in X first turns as attacker

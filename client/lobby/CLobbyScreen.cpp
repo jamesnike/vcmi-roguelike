@@ -21,6 +21,7 @@
 #include "../CServerHandler.h"
 #include "../GameEngine.h"
 #include "../GameInstance.h"
+#include "../mainmenu/CMainMenu.h"
 #include "../gui/Shortcut.h"
 #include "../widgets/Buttons.h"
 #include "../widgets/GraphicalPrimitiveCanvas.h"
@@ -201,6 +202,26 @@ void CLobbyScreen::startCampaign()
 
 void CLobbyScreen::startScenario(bool allowOnlyAI)
 {
+	logGlobal->info("[LobbyLoad] startScenario called, si=%p, campaignLobbyState=%d, campState=%p",
+		GAME->server().si.get(),
+		GAME->server().si ? static_cast<int>(GAME->server().si->campaignLobbyState) : -1,
+		GAME->server().si ? GAME->server().si->campState.get() : nullptr);
+
+	if(GAME->server().si && GAME->server().si->campaignLobbyState && GAME->server().si->campState)
+	{
+		auto campState = GAME->server().si->campState;
+		logGlobal->info("[LobbyLoad] Detected campaign lobby save, conqueredScenarios=%d, redirecting to openCampaignLobby",
+			static_cast<int>(campState->conqueredScenarios().size()));
+		logGlobal->info("[LobbyLoad] Disconnecting from load-game server...");
+		GAME->server().sendClientDisconnecting();
+		logGlobal->info("[LobbyLoad] Closing load lobby screen...");
+		close();
+		logGlobal->info("[LobbyLoad] Opening campaign lobby...");
+		GAME->mainmenu()->openCampaignLobby(campState);
+		logGlobal->info("[LobbyLoad] Campaign lobby opened successfully");
+		return;
+	}
+
 	if (tabRand && GAME->server().si->mapGenOptions)
 	{
 		// Save RMG settings at game start

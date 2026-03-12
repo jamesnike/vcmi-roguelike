@@ -76,21 +76,29 @@ BattleOnlyModeTab::BattleOnlyModeTab()
 {
 	OBJECT_CONSTRUCTION;
 
+	logGlobal->debug("[BattleOnlyModeTab] Constructor started");
 	try
 	{
 		JsonNode node = persistentStorage["battleModeSettings"];
 		if(!node.isNull())
 		{
+			logGlobal->debug("[BattleOnlyModeTab] Loading saved battleModeSettings...");
 			node.setModScope(ModScope::scopeGame());
 			JsonDeserializer handler(nullptr, node);
 			startInfo->serializeJson(handler);
+			logGlobal->debug("[BattleOnlyModeTab] Loaded battleModeSettings successfully");
+		}
+		else
+		{
+			logGlobal->debug("[BattleOnlyModeTab] No saved battleModeSettings found, using defaults");
 		}
 	}
 	catch(std::exception & e)
 	{
-		logGlobal->error("Error loading saved battleModeSettings, received exception: %s", e.what());
+		logGlobal->error("[BattleOnlyModeTab] Error loading saved battleModeSettings, received exception: %s", e.what());
 	}
 
+	logGlobal->debug("[BattleOnlyModeTab] Calling init()...");
 	init();
 
 	backgroundImage = std::make_shared<CPicture>(ImagePath::builtin("AdventureOptionsBackgroundClear"), 0, 6);
@@ -125,8 +133,8 @@ void BattleOnlyModeTab::reset()
 		startInfo->spells[0].clear();
 		for(size_t i=0; i<GameConstants::ARMY_SIZE; i++)
 			heroSelector1->selectedArmyInput.at(i)->disable();
-		for(size_t i=0; i<8; i++)
-			heroSelector1->selectedSecSkillInput.at(i)->disable();
+	for(size_t i=0; i<12; i++)
+		heroSelector1->selectedSecSkillInput.at(i)->disable();
 	}
 	startInfo->selectedHero[1] = HeroTypeID::NONE;
 	startInfo->selectedArmy[1].fill(CStackBasicDescriptor(CreatureID::NONE, 1));
@@ -135,7 +143,7 @@ void BattleOnlyModeTab::reset()
 	startInfo->spellBook[1] = true;
 	startInfo->warMachines[1] = false;
 	startInfo->spells[1].clear();
-	for(size_t i=0; i<8; i++)
+	for(size_t i=0; i<12; i++)
 		heroSelector2->selectedSecSkillInput.at(i)->disable();
 	onChange();
 }
@@ -318,7 +326,7 @@ BattleOnlyModeHeroSelector::BattleOnlyModeHeroSelector(int id, BattleOnlyModeTab
 		});
 	}
 
-	for(size_t i=0; i<8; i++)
+	for(size_t i=0; i<12; i++)
 	{
 		bool isLeft = (i % 2 == 0);
 		int line = (i / 2);
@@ -339,7 +347,7 @@ BattleOnlyModeHeroSelector::BattleOnlyModeHeroSelector(int id, BattleOnlyModeTab
 				selectedSecSkillInput[i]->disable();
 		});
 	}
-	secSkillImage.resize(8);
+	secSkillImage.resize(12);
 
 	artifactImage.resize(14);
 
@@ -507,7 +515,7 @@ void BattleOnlyModeHeroSelector::selectHero()
 		for(size_t i=0; i<GameConstants::PRIMARY_SKILLS; i++)
 			parent.startInfo->primSkillLevel[id][i] = heroes[index].toHeroType()->heroClass->primarySkillInitial[i];
 
-		for(size_t i=0; i<8; i++)
+		for(size_t i=0; i<12; i++)
 			if(heroes[index].toHeroType()->secSkillsInit.size() > i)
 				parent.startInfo->secSkillLevel[id][i] = std::make_pair(heroes[index].toHeroType()->secSkillsInit[i].first, MasteryLevel::Type(heroes[index].toHeroType()->secSkillsInit[i].second));
 			else
@@ -716,6 +724,9 @@ void BattleOnlyModeHeroSelector::selectSecSkill(int slot)
 void BattleOnlyModeHeroSelector::setSecSkillIcons()
 {
 	OBJECT_CONSTRUCTION;
+
+	logGlobal->debug("[setSecSkillIcons] id=%d secSkillImage.size()=%d selectedSecSkillInput.size()=%d secSkillLevel.size()=%d",
+		id, (int)secSkillImage.size(), (int)selectedSecSkillInput.size(), (int)parent.startInfo->secSkillLevel[id].size());
 
 	for(int i = 0; i < secSkillImage.size(); i++)
 	{
@@ -926,7 +937,7 @@ void BattleOnlyModeTab::startBattle()
 
 		for(const auto & skill : LIBRARY->skillh->objects) // reset all standard skills
 			obj->setSecSkillLevel(SecondarySkill(skill->getId()), MasteryLevel::NONE, ChangeValueMode::ABSOLUTE);
-		for(int skillSlot = 0; skillSlot < 8; skillSlot++)
+		for(int skillSlot = 0; skillSlot < 12; skillSlot++)
 			obj->setSecSkillLevel(startInfo->secSkillLevel[sel][skillSlot].first, startInfo->secSkillLevel[sel][skillSlot].second, ChangeValueMode::ABSOLUTE);
 
 		map->getEditManager()->insertObject(obj);

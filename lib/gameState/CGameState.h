@@ -172,6 +172,11 @@ public:
 	scripting::Pool * getGlobalContextPool() const override;
 #endif
 
+	HeroTypeID getRoguelikeExtraHeroType() const { return roguelikeExtraHeroType; }
+
+	/// How many times MONDAY_GOLD_RESERVE has triggered this stage (resets per stage).
+	int32_t roguelikeMondayGoldUsedCount = 0;
+
 	void saveGame(CSaveFile & file) const;
 	void loadGame(CLoadFile & file);
 
@@ -204,6 +209,12 @@ public:
 			h & statistic;
 		}
 
+		if (h.hasFeature(Handler::Version::ROGUELIKE_EXTRA_HERO_TYPE))
+			h & roguelikeExtraHeroType;
+
+		if (h.hasFeature(Handler::Version::ROGUELIKE_MONDAY_GOLD_RESERVE))
+			h & roguelikeMondayGoldUsedCount;
+
 		if(!h.saving && h.loadingGamestate)
 			restoreBonusSystemTree();
 	}
@@ -221,9 +232,18 @@ private:
 	void placeStartingHero(const PlayerColor & playerColor, const HeroTypeID & heroTypeId, int3 townPos);
 	void removeHeroPlaceholders();
 	void initDifficulty();
+	void initRoguelikeArmyBonus();
+	void initRoguelikeExtraHero(vstd::RNG & randomGenerator);
+
+	/// HeroTypeID of the extra hero placed by initRoguelikeExtraHero (NONE if none placed).
+	/// Used by CGameStateCampaign::initHeroes to exclude it from CAMP_STRONGEST evaluation
+	/// so carry-over bonuses always land on the real carry-over hero, not the fresh extra hero.
+	HeroTypeID roguelikeExtraHeroType = HeroTypeID::NONE;
+
 	void initHeroes(IGameRandomizer & gameRandomizer);
 	void placeHeroesInTowns();
 	void initFogOfWar();
+	void initRoguelikeStageVision();
 	void initStartingBonus(IGameRandomizer & gameRandomizer);
 	void initTowns(vstd::RNG & randomGenerator);
 	void initTownNames(vstd::RNG & randomGenerator);

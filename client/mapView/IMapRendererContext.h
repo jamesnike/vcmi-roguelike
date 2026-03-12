@@ -104,4 +104,7 @@ public:
 	/// if true, spell range for teleport / scuttle boat will be visible
 	virtual bool showSpellRange(const int3 & position) const = 0;
 
+	/// if true, the tile is reachable by an enemy hero whose range is being previewed
+	virtual bool showEnemyReachable(const int3 & position) const = 0;
+
 };

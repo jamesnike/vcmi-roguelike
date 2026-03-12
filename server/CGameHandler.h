@@ -311,6 +311,11 @@ public:
 	void checkVictoryLossConditions(const std::set<PlayerColor> & playerColors);
 	void checkVictoryLossConditionsForAll();
 
+	// Quick Dominance Victory: player wins when their strongest army exceeds 125% of best AI
+	void checkQuickDominanceVictory();
+
+	void checkDragonSiegeTimeLimit();
+
 	vstd::RNG & getRandomGenerator() override;
 
 //#if SCRIPTING_ENABLED

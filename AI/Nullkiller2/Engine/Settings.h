@@ -33,7 +33,10 @@ namespace NK2AI
 		float retreatThresholdRelative;
 		float retreatThresholdAbsolute;
 		float safeAttackRatio;
+		float safeAttackRatioVsAI;
 		float maxArmyLossTarget;
+		float maxArmyLossTargetVsAI;
+		int heroKillTurnLimit; // max turns away the AI will chase an enemy hero (0 = same turn only)
 		bool allowObjectGraph;
 		bool useTroopsFromGarrisons;
 		bool useOneWayMonoliths;
@@ -42,7 +45,7 @@ namespace NK2AI
 		bool useFuzzy;
 
 	public:
-		explicit Settings(int difficultyLevel);
+		explicit Settings(int difficultyLevel, bool isRoguelike = false);
 
 		int getMaxPass() const { return maxPass; }
 		int getMaxPriorityPass() const { return maxPriorityPass; }
@@ -50,7 +53,9 @@ namespace NK2AI
 		float getRetreatThresholdRelative() const { return retreatThresholdRelative; }
 		float getRetreatThresholdAbsolute() const { return retreatThresholdAbsolute; }
 		float getSafeAttackRatio() const { return safeAttackRatio; }
+		float getSafeAttackRatioVsAI() const { return safeAttackRatioVsAI; }
 		float getMaxArmyLossTarget() const { return maxArmyLossTarget; }
+		float getMaxArmyLossTargetVsAI() const { return maxArmyLossTargetVsAI; }
 		int getMaxRoamingHeroes() const { return maxRoamingHeroes; }
 		int getMaxRoamingHeroesPerTown() const { return maxRoamingHeroesPerTown; }
 		int getMainHeroTurnDistanceLimit() const { return mainHeroTurnDistanceLimit; }
@@ -58,6 +63,7 @@ namespace NK2AI
 		int getThreatTurnDistanceLimit() const { return threatTurnDistanceLimit; }
 		int getPathfinderBucketsCount() const { return pathfinderBucketsCount; }
 		int getPathfinderBucketSize() const { return pathfinderBucketSize; }
+		int getHeroKillTurnLimit() const { return heroKillTurnLimit; }
 		bool isObjectGraphAllowed() const { return allowObjectGraph; }
 		bool isGarrisonTroopsUsageAllowed() const { return useTroopsFromGarrisons; }
 		bool isOneWayMonolithUsageAllowed() const { return useOneWayMonoliths; }

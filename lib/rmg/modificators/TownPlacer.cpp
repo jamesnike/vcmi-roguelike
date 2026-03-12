@@ -113,10 +113,18 @@ void TownPlacer::placeTowns(ObjectManager & manager)
 			town->possibleSpells.push_back(spellID);
 		
 		auto position = placeMainTown(manager, town);
-		
-		totalTowns++;
-		//register MAIN town of zone only
-		map.registerZone(town->getFactionID());
+		const bool mainTownPlaced = position.isValid();
+		if(mainTownPlaced)
+		{
+			totalTowns++;
+			//register MAIN town of zone only
+			map.registerZone(town->getFactionID());
+		}
+		else
+		{
+			// Avoid hard failure; let generic required-object placement try a valid tile later.
+			manager.addRequiredObject(RequiredObjectInfo(town, 0, true));
+		}
 		
 		if(player.isValidPlayer()) //configure info for owning player
 		{
@@ -126,9 +134,9 @@ void TownPlacer::placeTowns(ObjectManager & manager)
 			auto & playerInfo = map.getPlayer(player.getNum());
 			playerInfo.allowedFactions.clear();
 			playerInfo.allowedFactions.insert(zone.getTownType());
-			playerInfo.hasMainTown = true;
+			playerInfo.hasMainTown = mainTownPlaced;
 			playerInfo.posOfMainTown = position;
-			playerInfo.generateHeroAtMainTown = true;
+			playerInfo.generateHeroAtMainTown = mainTownPlaced;
 			
 			//now create actual towns
 			addNewTowns(zone.getPlayerTowns().getCastleCount() - 1, true, player, manager);
@@ -183,6 +191,31 @@ int3 TownPlacer::placeMainTown(ObjectManager & manager, std::shared_ptr<CGTownIn
 				return 100000.f - distance; //some big number
 			}, ObjectManager::OptimizeType::WEIGHT);
 	}
+
+	// Fallback for heavily constrained zones.
+	if(!position.isValid())
+	{
+		logGlobal->warn("TownPlacer failed in areaPossible for zone %d (type=%d, townType=%d, owner=%d), retry in full zone area",
+			zone.getId(),
+			static_cast<int>(zone.getType()),
+			zone.getTownType().getNum(),
+			zone.getOwner() ? zone.getOwner().value() : -1);
+
+		Zone::Lock lock(zone.areaMutex);
+		position = manager.findPlaceForObject(*zone.area(), rmgObject, [this](const int3 & t)
+			{
+				float distance = zone.getPos().dist2dSQ(t);
+				return 100000.f - distance;
+			}, ObjectManager::OptimizeType::WEIGHT);
+	}
+
+	if(!position.isValid())
+	{
+		logGlobal->error("TownPlacer could not place main town in zone %d (type=%d, townType=%d)",
+			zone.getId(), static_cast<int>(zone.getType()), zone.getTownType().getNum());
+		return position;
+	}
+
 	rmgObject.setPosition(position + int3(2, 2, 0)); //place visitable tile in the exact center of a zone
 	manager.placeObject(rmgObject, false, true, true);
 	cleanupBoundaries(rmgObject);

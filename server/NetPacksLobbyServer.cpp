@@ -22,6 +22,7 @@
 #include "../lib/filesystem/Filesystem.h"
 #include "../lib/gameState/CGameState.h"
 #include "../lib/mapping/CMapInfo.h"
+#include "../lib/networkPacks/PacksForClient.h"
 #include "../lib/serializer/GameConnection.h"
 
 void ClientPermissionsCheckerNetPackVisitor::visitForLobby(CPackForLobby & pack)
@@ -178,7 +179,19 @@ void ApplyOnServerNetPackVisitor::visitLobbySetCampaignMap(LobbySetCampaignMap &
 
 void ApplyOnServerNetPackVisitor::visitLobbySetCampaignBonus(LobbySetCampaignBonus & pack)
 {
-	srv.setCampaignBonus(pack.bonusId);
+	if(srv.si && srv.si->campState && srv.si->campState->isRoguelikeCampaign() && !pack.extraHeroFixedChoiceByIndex.empty())
+		srv.si->campState->applyExtraHeroFixedChoices(srv.campaignMap, pack.extraHeroFixedChoiceByIndex);
+
+	if(srv.si && srv.si->campState && srv.si->campState->isRoguelikeCampaign() && !pack.extraCreatureChoiceByIndex.empty())
+		srv.si->campState->applyExtraCreatureChoices(srv.campaignMap, pack.extraCreatureChoiceByIndex);
+
+	if(srv.si && srv.si->campState && srv.si->campState->isRoguelikeCampaign() && !pack.extraTierChoiceByIndex.empty())
+		srv.si->campState->applyExtraTierChoices(srv.campaignMap, pack.extraTierChoiceByIndex);
+
+	if(pack.bonusIds.empty())
+		srv.setCampaignBonus(pack.bonusId);
+	else
+		srv.setCampaignBonuses(pack.bonusIds);
 
 	result = true;
 }
@@ -189,6 +202,21 @@ void ClientPermissionsCheckerNetPackVisitor::visitLobbyGuiAction(LobbyGuiAction 
 }
 
 void ClientPermissionsCheckerNetPackVisitor::visitLobbyRestartGame(LobbyRestartGame & pack)
+{
+	if(!srv.isClientHost(connection->connectionID))
+	{
+		result = false;
+		return;
+	}
+	if(srv.si && srv.si->campState && srv.si->campState->isRoguelikeCampaign())
+	{
+		result = false;
+		return;
+	}
+	result = true;
+}
+
+void ClientPermissionsCheckerNetPackVisitor::visitLobbyCampaignAction(LobbyCampaignAction & pack)
 {
 	result = srv.isClientHost(connection->connectionID);
 }
@@ -201,10 +229,389 @@ void ApplyOnServerNetPackVisitor::visitLobbyRestartGame(LobbyRestartGame & pack)
 	result = true;
 }
 
+void ApplyOnServerNetPackVisitor::visitLobbyCampaignAction(LobbyCampaignAction & pack)
+{
+	// REMOVE_PERSISTENT_BONUS: discard one persistent bonus (army overflow, lobby only).
+	if(pack.action == LobbyCampaignAction::EAction::REMOVE_PERSISTENT_BONUS)
+	{
+		if(!srv.si || !srv.si->campState || !srv.si->campState->isRoguelikeCampaign())
+		{
+			result = false;
+			return;
+		}
+		const int idx = pack.bonusIndex;
+		logGlobal->info("REMOVE_PERSISTENT_BONUS: removing persistent bonus index=%d", idx);
+		srv.si->campState->removePersistentBonus(idx);
+		result = true;
+		return;
+	}
+
+	// APPLY_ARMY_OVERFLOW_RESOLUTION: batch removal of bonus indices + exclusion of native creatures.
+	if(pack.action == LobbyCampaignAction::EAction::APPLY_ARMY_OVERFLOW_RESOLUTION)
+	{
+		if(!srv.si || !srv.si->campState || !srv.si->campState->isRoguelikeCampaign())
+		{
+			result = false;
+			return;
+		}
+		auto & campState = *srv.si->campState;
+		// Remove bonus indices in descending order so earlier indices stay valid.
+		std::vector<int> toRemove = pack.removeBonusIndices;
+		std::sort(toRemove.rbegin(), toRemove.rend());
+		for(int idx : toRemove)
+		{
+			logGlobal->info("APPLY_ARMY_OVERFLOW_RESOLUTION: removing bonus index=%d", idx);
+			campState.removePersistentBonus(idx);
+		}
+		// Add EXCLUDE_CREATURE entries for native creatures the player wants to discard.
+		for(const CreatureID & cid : pack.excludeCreatures)
+		{
+			logGlobal->info("APPLY_ARMY_OVERFLOW_RESOLUTION: excluding native creature=%d", cid.getNum());
+			CampaignBonusExcludeCreature excl;
+			excl.hero = HeroTypeID::CAMP_STRONGEST;
+			excl.creature = cid;
+			campState.addPersistentBonus(CampaignBonus(excl));
+		}
+		result = true;
+		return;
+	}
+
+	// REFRESH_BONUSES runs during LOBBY (before game starts), not during gameplay.
+	if(pack.action == LobbyCampaignAction::EAction::REFRESH_BONUSES)
+	{
+		if(!srv.si || !srv.si->campState || !srv.si->campState->isRoguelikeCampaign())
+		{
+			result = false;
+			return;
+		}
+		auto & campState = srv.si->campState;
+		if(!campState->isDraftLocked())
+		{
+			// Lock the draft using the human player's current faction/hero selection.
+			for(const auto & playerInfo : srv.si->playerInfos)
+			{
+				if(!playerInfo.second.isControlledByHuman())
+					continue;
+				const FactionID castle = playerInfo.second.castle;
+				const HeroTypeID hero  = playerInfo.second.hero;
+				logGlobal->info("REFRESH_BONUSES: locking draft faction=%d hero=%d", castle.getNum(), hero.getNum());
+				campState->setDraftChoice(castle, hero);
+				break;
+			}
+		}
+		// Re-generate bonuses for the current scenario now that the faction is known.
+		if(campState->currentScenario())
+			campState->setCurrentMapBonuses({});
+		result = true;
+		return;
+	}
+
+	// AUTO_ADVENTURE runs from the LOBBY — skip the stage via probability roll.
+	if(pack.action == LobbyCampaignAction::EAction::AUTO_ADVENTURE)
+	{
+		if(!srv.si || !srv.si->campState || !srv.si->campState->isRoguelikeCampaign())
+		{
+			result = false;
+			return;
+		}
+
+		auto & campState = srv.si->campState;
+		if(!campState->currentScenario())
+		{
+			result = false;
+			return;
+		}
+
+		if(CampaignState::isBossStage(*campState->currentScenario()))
+		{
+			logGlobal->info("AUTO_ADVENTURE blocked: boss stage must be played manually");
+			result = false;
+			return;
+		}
+
+		// Commit the player's selected bonuses to the campaign state so that
+		// setCurrentMapAsConquered() can persist them on win.
+		if(!pack.autoAdventureBonusIds.empty())
+		{
+			std::vector<ui8> selected;
+			selected.reserve(pack.autoAdventureBonusIds.size());
+			for(const auto v : pack.autoAdventureBonusIds)
+				selected.push_back(static_cast<ui8>(v));
+			campState->setCurrentMapBonuses(selected);
+		}
+
+		// Force-defeat: player abandoned the fallback manual-play option.
+		// Spend a life and reset the stage without touching win-rate.
+		if(pack.autoAdventureForceDefeat)
+		{
+			campState->spendRoguelikeLife();
+			if(campState->hasBuiltInRule(RoguelikeBuiltInRuleType::DOMINANCE_LIVES_NO_WALLS))
+				campState->spendRoguelikeLife();
+			logGlobal->info("AUTO_ADVENTURE FORCE DEFEAT: lives remaining = %d", campState->getRoguelikeLives());
+
+			campState->setCurrentMap(*campState->currentScenario());
+			campState->setCurrentMapBonuses({});
+			campState->refreshStageContentSeed(*campState->currentScenario());
+			campState->clearFixedHeroArmies();
+
+			pack.autoAdventureWon = false;
+			pack.autoAdventureFallbackToManual = false;
+			pack.autoAdventureLivesLeft = campState->getRoguelikeLives();
+			result = true;
+			return;
+		}
+
+		const int diff = std::clamp(static_cast<int>(srv.si->difficulty), 0, 4);
+		const int effectiveWinChance = campState->getAutoAdventureWinChance(diff);
+		CRandomGenerator rng;
+		const int roll = rng.nextInt(0, 99);
+		const bool won = (roll < effectiveWinChance);
+
+		logGlobal->info("AUTO_ADVENTURE: difficulty=%d winChance=%d%% roll=%d -> %s",
+			diff, effectiveWinChance, roll, won ? "WIN" : "LOSE");
+
+		if(won)
+		{
+			campState->onAutoAdventureVictory(diff);
+
+			campState->recordScenarioDifficulty(*campState->currentScenario(), srv.si->difficulty);
+			campState->setCurrentMapAsConquered({});
+
+			bool advanced = false;
+			for(auto scenarioID : campState->allScenarios())
+			{
+				if(campState->isAvailable(scenarioID))
+				{
+					srv.setCampaignMap(scenarioID);
+					advanced = true;
+					break;
+				}
+			}
+
+			if(!advanced)
+				logGlobal->info("AUTO_ADVENTURE WIN: campaign finished (no more scenarios).");
+
+			pack.autoAdventureWon = true;
+		}
+		else
+		{
+			if(pack.autoAdventureFallbackToManual)
+			{
+				logGlobal->info("AUTO_ADVENTURE LOSE (fallback): no life spent, game will start normally");
+				// Populate CVCMIServer::campaignBonuses so that the game-start
+				// code path (startGameImmediately) correctly commits bonuses
+				// when the client calls sendStartGame() after the fallback.
+				srv.setCampaignBonuses(pack.autoAdventureBonusIds);
+			}
+			else
+			{
+				campState->spendRoguelikeLife();
+				if(campState->hasBuiltInRule(RoguelikeBuiltInRuleType::DOMINANCE_LIVES_NO_WALLS))
+					campState->spendRoguelikeLife();
+				logGlobal->info("AUTO_ADVENTURE LOSE: lives remaining = %d", campState->getRoguelikeLives());
+
+				campState->setCurrentMap(*campState->currentScenario());
+				campState->setCurrentMapBonuses({});
+				campState->refreshStageContentSeed(*campState->currentScenario());
+				campState->clearFixedHeroArmies();
+
+				pack.autoAdventureLivesLeft = campState->getRoguelikeLives();
+			}
+
+			pack.autoAdventureWon = false;
+		}
+
+		result = true;
+		return;
+	}
+
+	if(srv.getState() != EServerState::GAMEPLAY || !srv.gh || !srv.si || !srv.si->campState)
+	{
+		result = false;
+		return;
+	}
+
+	auto findHumanPlayer = [&]() -> PlayerColor
+	{
+		for(const auto & playerInfo : srv.si->playerInfos)
+		{
+			if(playerInfo.second.isControlledByHuman())
+				return playerInfo.first;
+		}
+		return PlayerColor::CANNOT_DETERMINE;
+	};
+
+	switch(pack.action)
+	{
+	case LobbyCampaignAction::EAction::ABANDON_STAGE:
+		if(srv.si && srv.si->campState)
+		{
+			auto scenarioNum = srv.si->campState->currentScenario() ? srv.si->campState->currentScenario()->getNum() : -1;
+			logGlobal->info("ABANDON_STAGE request: scenario=%d draftLocked=%d lockedFaction=%d lockedHero=%d",
+				scenarioNum,
+				srv.si->campState->isDraftLocked() ? 1 : 0,
+				srv.si->campState->getLockedFaction().getNum(),
+				srv.si->campState->getLockedHero().getNum());
+		}
+
+		// Reuse runtime start info instead of initial one:
+		// initial info may still contain placeholder draft values (e.g. NONE faction),
+		// while runtime info already has concrete, valid player start selections.
+		*srv.si = *srv.gh->gs->getStartInfo();
+
+		for(const auto & entry : srv.si->playerInfos)
+		{
+			const auto & p = entry.second;
+			if(!p.isControlledByHuman())
+				continue;
+
+			logGlobal->info("ABANDON_STAGE restored human player=%d castle=%d hero=%d",
+				entry.first.getNum(),
+				p.castle.getNum(),
+				p.hero.getNum());
+		}
+
+		if(srv.si->campState && srv.si->campState->currentScenario())
+		{
+		srv.si->campState->setCurrentMap(*srv.si->campState->currentScenario());
+		srv.si->campState->setCurrentMapBonuses({});
+		srv.si->campState->refreshStageContentSeed(*srv.si->campState->currentScenario());
+		// Clear fixed army records so they are re-captured from the hero's actual
+		// starting army on the next launch (bonuses may have changed after re-pick).
+		srv.si->campState->clearFixedHeroArmies();
+		logGlobal->info("ABANDON_STAGE reset map bonuses, content seed, and fixed army for scenario=%d", srv.si->campState->currentScenario()->getNum());
+		}
+
+		// Deduct one life for roguelike campaigns (covers both manual Abandon and in-game defeat).
+		if(srv.si->campState && srv.si->campState->isRoguelikeCampaign())
+		{
+			srv.si->campState->spendRoguelikeLife();
+
+			if(srv.si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::DOMINANCE_LIVES_NO_WALLS))
+			{
+				srv.si->campState->spendRoguelikeLife();
+				logGlobal->info("ABANDON_STAGE: DOMINANCE_LIVES_NO_WALLS extra -1 life for non-dominance");
+			}
+
+			srv.si->campState->onAbandonOrLoss(srv.si->difficulty);
+
+			logGlobal->info("ABANDON_STAGE: roguelike lives remaining = %d, auto-adventure win rate penalized (diff=%d)",
+				srv.si->campState->getRoguelikeLives(), static_cast<int>(srv.si->difficulty));
+		}
+
+		srv.prepareToRestart();
+		result = true;
+		return;
+	case LobbyCampaignAction::EAction::COMPLETE_STAGE_DEV:
+	{
+		auto humanPlayer = findHumanPlayer();
+		if(!humanPlayer.isValidPlayer())
+		{
+			result = false;
+			return;
+		}
+
+		PlayerCheated playerCheated;
+		playerCheated.player = humanPlayer;
+		playerCheated.winningCheatCode = true;
+		srv.gh->sendAndApply(playerCheated);
+		srv.gh->checkVictoryLossConditionsForPlayer(humanPlayer);
+		result = true;
+		return;
+	}
+	case LobbyCampaignAction::EAction::AUTO_ADVENTURE_INGAME:
+	{
+		if(!srv.si || !srv.si->campState || !srv.si->campState->isRoguelikeCampaign())
+		{
+			result = false;
+			return;
+		}
+
+		if(srv.si->campState->currentScenario()
+			&& CampaignState::isBossStage(*srv.si->campState->currentScenario()))
+		{
+			logGlobal->info("AUTO_ADVENTURE_INGAME blocked: boss stage must be played manually");
+			pack.autoAdventureWon = false;
+			result = false;
+			return;
+		}
+
+		const int diff = std::clamp(static_cast<int>(srv.si->difficulty), 0, 4);
+		const int effectiveWinChance = srv.si->campState->getAutoAdventureWinChance(diff);
+		CRandomGenerator rng;
+		const int roll = rng.nextInt(0, 99);
+		const bool won = (roll < effectiveWinChance);
+
+		logGlobal->info("AUTO_ADVENTURE_INGAME: difficulty=%d winChance=%d%% roll=%d -> %s",
+			diff, effectiveWinChance, roll, won ? "WIN" : "LOSE");
+
+		pack.autoAdventureWon = won;
+
+		if(won)
+		{
+			srv.gh->gs->getStartInfo()->campState->setAutoAdventureInProgress(true);
+
+			auto humanPlayer = findHumanPlayer();
+			if(!humanPlayer.isValidPlayer())
+			{
+				result = false;
+				return;
+			}
+
+			PlayerCheated playerCheated;
+			playerCheated.player = humanPlayer;
+			playerCheated.winningCheatCode = true;
+			srv.gh->sendAndApply(playerCheated);
+			srv.gh->checkVictoryLossConditionsForPlayer(humanPlayer);
+		}
+		else
+		{
+			*srv.si = *srv.gh->gs->getStartInfo();
+
+			if(srv.si->campState && srv.si->campState->currentScenario())
+			{
+				srv.si->campState->setCurrentMap(*srv.si->campState->currentScenario());
+				srv.si->campState->setCurrentMapBonuses({});
+				srv.si->campState->refreshStageContentSeed(*srv.si->campState->currentScenario());
+				srv.si->campState->clearFixedHeroArmies();
+			}
+
+			if(srv.si->campState)
+			{
+				srv.si->campState->spendRoguelikeLife();
+				if(srv.si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::DOMINANCE_LIVES_NO_WALLS))
+					srv.si->campState->spendRoguelikeLife();
+				pack.autoAdventureLivesLeft = srv.si->campState->getRoguelikeLives();
+				logGlobal->info("AUTO_ADVENTURE_INGAME LOSE: lives remaining = %d", pack.autoAdventureLivesLeft);
+			}
+
+			srv.prepareToRestart();
+		}
+
+		result = true;
+		return;
+	}
+	default:
+		result = false;
+		return;
+	}
+}
+
 void ApplyOnServerAfterAnnounceNetPackVisitor::visitLobbyRestartGame(LobbyRestartGame & pack)
 {
 	for(const auto & connection : srv.activeConnections)
 		connection->enterLobbyConnectionMode();
+}
+
+void ApplyOnServerAfterAnnounceNetPackVisitor::visitLobbyCampaignAction(LobbyCampaignAction & pack)
+{
+	if(pack.action == LobbyCampaignAction::EAction::ABANDON_STAGE
+	|| pack.action == LobbyCampaignAction::EAction::REFRESH_BONUSES
+	|| pack.action == LobbyCampaignAction::EAction::REMOVE_PERSISTENT_BONUS
+	|| pack.action == LobbyCampaignAction::EAction::APPLY_ARMY_OVERFLOW_RESOLUTION
+	|| pack.action == LobbyCampaignAction::EAction::AUTO_ADVENTURE
+	|| (pack.action == LobbyCampaignAction::EAction::AUTO_ADVENTURE_INGAME && !pack.autoAdventureWon))
+		srv.updateAndPropagateLobbyState();
 }
 
 void ClientPermissionsCheckerNetPackVisitor::visitLobbyPrepareStartGame(LobbyPrepareStartGame & pack)
@@ -349,6 +756,31 @@ void ApplyOnServerNetPackVisitor::visitLobbySetExtraOptions(LobbySetExtraOptions
 void ApplyOnServerNetPackVisitor::visitLobbySetDifficulty(LobbySetDifficulty & pack)
 {
 	srv.si->difficulty = std::clamp<uint8_t>(pack.difficulty, 0, 4);
+	result = true;
+}
+
+void ApplyOnServerNetPackVisitor::visitLobbySetRoguelikeQuickDominance(LobbySetRoguelikeQuickDominance & pack)
+{
+	if(srv.si && srv.si->campState)
+		srv.si->campState->setQuickDominanceVictory(pack.enabled);
+	result = true;
+}
+
+void ApplyOnServerNetPackVisitor::visitLobbySetRoguelikeAutoAdventure(LobbySetRoguelikeAutoAdventure & pack)
+{
+	if(srv.si && srv.si->campState)
+		srv.si->campState->setAutoAdventureCheckbox(pack.enabled);
+	result = true;
+}
+
+void ApplyOnServerNetPackVisitor::visitLobbySetRoguelikeBuiltInRule(LobbySetRoguelikeBuiltInRule & pack)
+{
+	if(srv.si && srv.si->campState)
+	{
+		const auto & candidates = srv.si->campState->getBuiltInRuleCandidates();
+		if(pack.ruleIndex < candidates.size())
+			srv.si->campState->setBuiltInRule(candidates[pack.ruleIndex]);
+	}
 	result = true;
 }
 

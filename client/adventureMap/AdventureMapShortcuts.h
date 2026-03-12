@@ -109,6 +109,8 @@ public:
 	bool optionViewStatistic();
 	bool optionIsLocal();
 	bool optionQuickSaveLoad();
+	bool optionManualSaveAllowed();
+	bool optionRestartAllowed();
 
 	void setState(EAdventureState newState);
 	EAdventureState getState() const;

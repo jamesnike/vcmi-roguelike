@@ -12,6 +12,7 @@ set(vcmiclientcommon_SRCS
 	adventureMap/CResDataBar.cpp
 	adventureMap/MapAudioPlayer.cpp
 	adventureMap/TurnTimerWidget.cpp
+	adventureMap/RoguelikeRulesOverlay.cpp
 
 	battle/BattleActionsController.cpp
 	battle/BattleAnimationClasses.cpp
@@ -69,6 +70,7 @@ set(vcmiclientcommon_SRCS
 	mainmenu/CCampaignScreen.cpp
 	mainmenu/CMainMenu.cpp
 	mainmenu/CPrologEpilogVideo.cpp
+	mainmenu/CRoguelikeStartScreen.cpp
 	mainmenu/CreditsScreen.cpp
 	mainmenu/CHighScoreScreen.cpp
 	mainmenu/CStatisticScreen.cpp
@@ -224,6 +226,7 @@ set(vcmiclientcommon_HEADERS
 	adventureMap/CResDataBar.h
 	adventureMap/MapAudioPlayer.h
 	adventureMap/TurnTimerWidget.h
+	adventureMap/RoguelikeRulesOverlay.h
 
 	battle/BattleActionsController.h
 	battle/BattleAnimationClasses.h
@@ -284,6 +287,7 @@ set(vcmiclientcommon_HEADERS
 	mainmenu/CCampaignScreen.h
 	mainmenu/CMainMenu.h
 	mainmenu/CPrologEpilogVideo.h
+	mainmenu/CRoguelikeStartScreen.h
 	mainmenu/CreditsScreen.h
 	mainmenu/CHighScoreScreen.h
 	mainmenu/CStatisticScreen.h

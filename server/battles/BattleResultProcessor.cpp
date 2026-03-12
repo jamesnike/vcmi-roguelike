@@ -20,14 +20,18 @@
 #include "../../lib/GameLibrary.h"
 #include "../../lib/CStack.h"
 #include "../../lib/CPlayerState.h"
+#include "../../lib/StartInfo.h"
+#include "../../lib/campaign/CampaignState.h"
 #include "../../lib/IGameSettings.h"
 #include "../../lib/battle/SideInBattle.h"
 #include "../../lib/entities/artifact/ArtifactUtils.h"
 #include "../../lib/entities/artifact/CArtifact.h"
+#include "../../lib/entities/artifact/CArtHandler.h"
 #include "../../lib/entities/artifact/CArtifactFittingSet.h"
 #include "../../lib/gameState/CGameState.h"
 #include "../../lib/mapping/CMap.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
+#include "../../lib/networkPacks/PacksForClient.h"
 #include "../../lib/networkPacks/PacksForClientBattle.h"
 #include "../../lib/spells/CSpellHandler.h"
 
@@ -360,6 +364,49 @@ void BattleResultProcessor::endBattleConfirm(const CBattleInfoCallback & battle)
 			gameHandler->statistics->accumulatedValues[battle.sideToPlayer(finishingBattle->winnerSide)].numWinBattlesPlayer++;
 	}
 
+	// Monster Hunter rule: 50% chance to drop a random artifact when defeating a neutral creature
+	if(!finishingBattle->isDraw() && winnerHero)
+	{
+		const auto * campSt = gameHandler->gameState().getStartInfo()->campState.get();
+		if(campSt && campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::NEUTRAL_BLESSED_DOUBLE_HP))
+		{
+			BattleSide loserSide = CBattleInfoEssentials::otherSide(finishingBattle->winnerSide);
+			PlayerColor loserPlayer = battle.sideToPlayer(loserSide);
+			if(loserPlayer == PlayerColor::NEUTRAL)
+			{
+				if(gameHandler->getRandomGenerator().nextInt(0, 1) == 0)
+				{
+					std::vector<ArtifactID> pool;
+					for(int i = 7; i < static_cast<int>(LIBRARY->arth->objects.size()); ++i)
+					{
+						const auto & art = LIBRARY->arth->objects[i];
+						if(!art) continue;
+						if(art->aClass == EArtifactClass::ART_TREASURE
+							|| art->aClass == EArtifactClass::ART_MINOR
+							|| art->aClass == EArtifactClass::ART_MAJOR)
+							pool.push_back(ArtifactID(i));
+					}
+					if(!pool.empty())
+					{
+						ArtifactID drop = pool[gameHandler->getRandomGenerator().nextInt(0, static_cast<int>(pool.size()) - 1)];
+						gameHandler->giveHeroNewArtifact(winnerHero, drop, ArtifactPosition::FIRST_AVAILABLE);
+
+						InfoWindow iw;
+						iw.type = EInfoWindowMode::AUTO;
+						iw.player = battle.sideToPlayer(finishingBattle->winnerSide);
+						iw.components.emplace_back(ComponentType::ARTIFACT, drop);
+						iw.text.appendRawString("Monster Hunter: ");
+						iw.text.appendName(drop);
+						gameHandler->sendAndApply(iw);
+
+						logGlobal->info("Monster Hunter: dropped artifact %d to hero %s",
+							drop.getNum(), winnerHero->getNameTranslated());
+					}
+				}
+			}
+		}
+	}
+
 	BattleResultAccepted raccepted;
 	raccepted.battleID = battle.getBattle()->getBattleID();
 	raccepted.heroResult[BattleSide::ATTACKER].heroID = attackerHero ? attackerHero->id : ObjectInstanceID::NONE;
@@ -370,6 +417,72 @@ void BattleResultProcessor::endBattleConfirm(const CBattleInfoCallback & battle)
 	raccepted.heroResult[BattleSide::DEFENDER].exp = battleResult->exp[BattleSide::DEFENDER];
 	raccepted.winnerSide = finishingBattle->winnerSide;
 	gameHandler->sendAndApply(raccepted);
+
+	bool hasFatigueTripled = false;
+	bool hasAIFatigueReduced = false;
+	const auto * campState = gameHandler->gameState().getStartInfo()->campState.get();
+	if(campState && campState->isRoguelikeCampaign())
+	{
+		if(auto cur = campState->currentScenario())
+		{
+			const auto & rules = campState->getStageRules(*cur);
+			hasFatigueTripled = std::find(rules.begin(), rules.end(),
+				RoguelikeStageRuleType::HERO_FATIGUE_TRIPLED) != rules.end();
+			hasAIFatigueReduced = std::find(rules.begin(), rules.end(),
+				RoguelikeStageRuleType::AI_FATIGUE_REDUCED) != rules.end();
+		}
+	}
+
+	bool isNeutralBattle = battle.sideToPlayer(BattleSide::ATTACKER) == PlayerColor::NEUTRAL
+	                    || battle.sideToPlayer(BattleSide::DEFENDER) == PlayerColor::NEUTRAL;
+
+	{
+		const int baseFatiguePercent = isNeutralBattle ? -10 : -15;
+		auto applyFatigue = [this, hasFatigueTripled, hasAIFatigueReduced, baseFatiguePercent, isNeutralBattle](const CGHeroInstance * hero) {
+			if (!hero)
+				return;
+			const auto * ps = gameHandler->gameInfo().getPlayerState(hero->getOwner());
+			bool isAI = ps && !ps->isHuman();
+
+			int fatiguePercent = baseFatiguePercent;
+			if(hasFatigueTripled)
+				fatiguePercent = baseFatiguePercent * 3;
+			if(isAI && hasAIFatigueReduced)
+				fatiguePercent = isNeutralBattle ? -5 : -10;
+			for (auto skill : {PrimarySkill::ATTACK, PrimarySkill::DEFENSE,
+			                   PrimarySkill::SPELL_POWER, PrimarySkill::KNOWLEDGE})
+			{
+				GiveBonus gb(GiveBonus::ETarget::OBJECT);
+				gb.id = hero->id;
+				gb.bonus = Bonus(BonusDuration::ONE_DAY, BonusType::PRIMARY_SKILL,
+				                 BonusSource::OTHER, fatiguePercent,
+				                 BonusSourceID(),
+				                 BonusSubtypeID(skill),
+				                 BonusValueType::PERCENT_TO_ALL);
+				gameHandler->giveHeroBonus(&gb);
+			}
+		};
+		applyFatigue(attackerHero);
+		applyFatigue(defenderHero);
+	}
+
+	// Built-in rule: HALF_MOVEMENT_BATTLE_BONUS — +1000 movement after each battle
+	if(campState && campState->hasBuiltInRule(RoguelikeBuiltInRuleType::HALF_MOVEMENT_BATTLE_BONUS))
+	{
+		auto grantMovement = [this](const CGHeroInstance * hero) {
+			if(!hero) return;
+			const auto * ps = gameHandler->gameInfo().getPlayerState(hero->getOwner());
+			if(!ps || !ps->isHuman()) return;
+			SetMovePoints smp;
+			smp.hid = hero->id;
+			smp.val = hero->movementPointsRemaining() + 1000;
+			gameHandler->sendAndApply(smp);
+			logGlobal->info("BUILTIN HALF_MOVEMENT_BATTLE_BONUS: +1000 movement for %s",
+				hero->getNameTranslated());
+		};
+		grantMovement(attackerHero);
+		grantMovement(defenderHero);
+	}
 
 	gameHandler->queries->popIfTop(battleQuery); // Workaround to remove battle query for AI case. TODO Think of a cleaner solution.
 	//--> continuation (battleFinalize) occurs after level-up gameHandler->queries are handled or on removing query

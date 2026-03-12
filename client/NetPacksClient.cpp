@@ -39,6 +39,7 @@
 #include "../lib/spells/CSpellHandler.h"
 #include "../lib/CSoundBase.h"
 #include "../lib/StartInfo.h"
+#include "../lib/campaign/CampaignState.h"
 #include "../lib/CConfigHandler.h"
 #include "../lib/mapObjects/MiscObjects.h"
 #include "../lib/mapObjects/CGMarket.h"
@@ -404,10 +405,28 @@ void ApplyClientNetPackVisitor::visitPlayerEndsGame(PlayerEndsGame & pack)
 	if(lastHumanEndsGame || localHumanWinsGame || pack.silentEnd)
 	{
 		assert(adventureInt);
+
+		const bool isRoguelikeDefeat = !pack.victoryLossCheckResult.victory()
+			&& cl.gameInfo().getStartInfo()->campState
+			&& cl.gameInfo().getStartInfo()->campState->isRoguelikeCampaign();
+
 		if(adventureInt)
 		{
 			ENGINE->windows().popWindows(ENGINE->windows().count());
 			adventureInt.reset();
+		}
+
+		if(isRoguelikeDefeat)
+		{
+			// Signal visitForClient to drop any further game packets that arrive while we
+			// wait for the ABANDON_STAGE echo.  This prevents AI-turn packets from
+			// accessing the now-destroyed adventureInt and its internal widgets.
+			GAME->server().roguelikeDefeatPending = true;
+
+			// Immediately signal all waiting AI threads to terminate so they don't
+			// block finishGameplay() when the ABANDON_STAGE echo arrives later.
+			cl.waitingRequest.requestTermination();
+			cl.endNetwork();
 		}
 
 		if(!pack.silentEnd)

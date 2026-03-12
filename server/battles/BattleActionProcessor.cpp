@@ -16,6 +16,10 @@
 
 #include "../../lib/CStack.h"
 #include "../../lib/IGameSettings.h"
+#include "../../lib/campaign/CampaignState.h"
+#include "../../lib/CPlayerState.h"
+#include "../../lib/gameState/CGameState.h"
+#include "../../lib/StartInfo.h"
 #include "../../lib/battle/CBattleInfoCallback.h"
 #include "../../lib/battle/CObstacleInstance.h"
 #include "../../lib/battle/IBattleState.h"
@@ -1527,6 +1531,31 @@ void BattleActionProcessor::applyBattleEffects(const CBattleInfoCallback & battl
 
 		auto range = battle.calculateDmgRange(bai);
 		bsa.damageAmount = battle.getBattle()->getActualDamage(range.damage, attackerState->getCount(), gameHandler->getRandomGenerator());
+
+		// Built-in rule damage modifiers
+		const auto * campSt = gameHandler->gameState().getStartInfo()->campState.get();
+		if(campSt && campSt->isRoguelikeCampaign())
+		{
+			// Rule 4: AIR_EARTH_MAGIC_DOUBLE_DAMAGE — defender is human, double incoming damage
+			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::AIR_EARTH_MAGIC_DOUBLE_DAMAGE))
+			{
+				PlayerColor defPlayer = battle.sideToPlayer(def->unitSide());
+				const auto * defPS = gameHandler->gameInfo().getPlayerState(defPlayer);
+				if(defPS && defPS->isHuman())
+					bsa.damageAmount *= 2;
+			}
+
+			// Rule 8: DOMINANCE_LIVES_NO_WALLS — human player's turrets deal double damage
+			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::DOMINANCE_LIVES_NO_WALLS)
+				&& attackerState->isTurret())
+			{
+				PlayerColor attPlayer = battle.sideToPlayer(attackerState->unitSide());
+				const auto * attPS = gameHandler->gameInfo().getPlayerState(attPlayer);
+				if(attPS && attPS->isHuman())
+					bsa.damageAmount *= 2;
+			}
+		}
+
 		CStack::prepareAttacked(bsa, gameHandler->getRandomGenerator(), bai.defender->acquireState()); //calculate casualties
 	}
 

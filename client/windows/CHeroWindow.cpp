@@ -149,24 +149,25 @@ CHeroWindow::CHeroWindow(const CGHeroInstance * hero)
 	expValue = std::make_shared<CLabel>(68, 252);
 	manaValue = std::make_shared<CLabel>(211, 252);
 
-	if(hero->secSkills.size() > 8)
+	// Secondary skills: fixed 8-slot (4-row × 2-col) grid with a permanent scrollbar.
+	// The scrollbar is inactive when hero has ≤ 8 skills, and scrollable for 9-12 skills.
 	{
 		auto divisionRoundUp = [](int x, int y){ return (x + (y - 1)) / y; };
-		int lines = divisionRoundUp(hero->secSkills.size(), 2);
-		secSkillSlider = std::make_shared<CSlider>(Point(284, 276), 189, [this](int val){ CHeroWindow::updateArtifacts(); }, 4, lines, 0, Orientation::VERTICAL, CSlider::BROWN);
+		const int visibleRows = 4;
+		const int totalRows = std::max(visibleRows, (int)divisionRoundUp((int)hero->secSkills.size(), 2));
+		secSkillSlider = std::make_shared<CSlider>(Point(284, 276), 189, [this](int val){ CHeroWindow::updateArtifacts(); }, visibleRows, totalRows, 0, Orientation::VERTICAL, CSlider::BROWN);
 		secSkillSlider->setPanningStep(48);
 		secSkillSlider->setScrollBounds(Rect(-266, 0, secSkillSlider->pos.x - pos.x + secSkillSlider->pos.w, secSkillSlider->pos.h));
 	}
 
-	for(int i = 0; i < std::min<size_t>(hero->secSkills.size(), 8u); ++i)
+	for(int i = 0; i < 8; ++i)
 	{
-		bool isSmallBox = (secSkillSlider && i%2 == 1);
-		Rect r(i%2 == 0  ?  18  :  162,  276 + 48 * (i/2), isSmallBox ? 120 : 136,  42);
+		Rect r(i%2 == 0 ? 18 : 162, 276 + 48 * (i/2), i%2 == 1 ? 120 : 136, 42);
 		secSkills.emplace_back(std::make_shared<CSecSkillPlace>(r.topLeft(), CSecSkillPlace::ImageSize::MEDIUM));
 
 		int x = (i % 2) ? 212 : 68;
 		int y = 280 + 48 * (i/2);
-		int width = isSmallBox ? 71 : 87;
+		int width = (i % 2) ? 71 : 87;
 
 		secSkillValues.push_back(std::make_shared<CLabel>(x, y, FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE, "", width));
 		secSkillNames.push_back(std::make_shared<CLabel>(x, y+20, FONT_SMALL, ETextAlignment::TOPLEFT, Colors::WHITE, "", width));
@@ -255,7 +256,7 @@ void CHeroWindow::updateArtifacts()
 			secSkillNames[g]->setText("");
 			secSkillValues[g]->setText("");
 			secSkills[g]->setSkill(SecondarySkill::NONE);
-			break;
+			continue; // clear remaining slots rather than leaving them stale
 		}
 		SecondarySkill skill = curHero->secSkills[g + offset].first;
 		int	level = curHero->getSecSkillLevel(skill);

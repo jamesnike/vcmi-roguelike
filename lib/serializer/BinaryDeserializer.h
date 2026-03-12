@@ -426,7 +426,9 @@ private:
 	{
 		int32_t which;
 		load(which);
-		assert(which < sizeof...(TN));
+
+		if(which < 0 || static_cast<size_t>(which) >= sizeof...(TN))
+			throw std::runtime_error("Variant index " + std::to_string(which) + " out of range (max " + std::to_string(sizeof...(TN) - 1) + ") — save may be from a newer or incompatible version");
 
 		// Create array of variants that contains all default-constructed alternatives
 		const std::variant<TN...> table[] = { TN{ }... };

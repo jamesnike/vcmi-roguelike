@@ -1,5 +1,79 @@
 //Configured difficulty
 {
+	// Roguelike campaign overrides: player starting resources scale with difficulty
+	// (same as standard "human" section), but AI always starts with zero resources —
+	// no starting advantage.  The AI's 1.5x income/growth handicap is applied in code.
+	"roguelike":
+	{
+		"human":
+		{
+			"pawn":
+			{
+				"resources": { "wood" : 30, "mercury": 15, "ore": 30, "sulfur": 15, "crystal": 15, "gems": 15, "gold": 30000 },
+				"globalBonuses": [],
+				"battleBonuses": []
+			},
+			"knight":
+			{
+				"resources": { "wood" : 20, "mercury": 10, "ore": 20, "sulfur": 10, "crystal": 10, "gems": 10, "gold": 20000 },
+				"globalBonuses": [],
+				"battleBonuses": []
+			},
+			"rook":
+			{
+				"resources": { "wood" : 15, "mercury": 7, "ore": 15, "sulfur": 7, "crystal": 7, "gems": 7, "gold": 15000 },
+				"globalBonuses": [],
+				"battleBonuses": []
+			},
+			"queen":
+			{
+				"resources": { "wood" : 10, "mercury": 4, "ore": 10, "sulfur": 4, "crystal": 4, "gems": 4, "gold": 10000 },
+				"globalBonuses": [],
+				"battleBonuses": []
+			},
+			"king":
+			{
+				"resources": { "wood" : 0, "mercury": 0, "ore": 0, "sulfur": 0, "crystal": 0, "gems": 0, "gold": 0 },
+				"globalBonuses": [],
+				"battleBonuses": []
+			}
+		},
+	"ai":
+	{
+		// Base advantage on top of the stage-based code handicap.
+		"pawn":
+		{
+			"resources": { "wood" : 5, "mercury": 2, "ore": 5, "sulfur": 2, "crystal": 2, "gems": 2, "gold": 5000 },
+			"globalBonuses": [],
+			"battleBonuses": []
+		},
+		"knight":
+		{
+			"resources": { "wood" : 10, "mercury": 4, "ore": 10, "sulfur": 4, "crystal": 4, "gems": 4, "gold": 10000 },
+			"globalBonuses": [ { "type": "CREATURE_GROWTH_PERCENT", "val": 15 } ],
+			"battleBonuses": []
+		},
+		"rook":
+		{
+			"resources": { "wood" : 18, "mercury": 8, "ore": 18, "sulfur": 8, "crystal": 8, "gems": 8, "gold": 18000 },
+			"globalBonuses": [ { "type": "CREATURE_GROWTH_PERCENT", "val": 30 } ],
+			"battleBonuses": []
+		},
+		"queen":
+		{
+			"resources": { "wood" : 28, "mercury": 14, "ore": 28, "sulfur": 14, "crystal": 14, "gems": 14, "gold": 30000 },
+			"globalBonuses": [ { "type": "CREATURE_GROWTH_PERCENT", "val": 50 } ],
+			"battleBonuses": []
+		},
+		"king":
+		{
+			"resources": { "wood" : 45, "mercury": 22, "ore": 45, "sulfur": 22, "crystal": 22, "gems": 22, "gold": 50000 },
+			"globalBonuses": [ { "type": "CREATURE_GROWTH_PERCENT", "val": 80 } ],
+			"battleBonuses": []
+		}
+	}
+	},
+
 	"human":
 	{
 		"pawn":
@@ -37,32 +111,32 @@
 	{
 		"pawn":
 		{
-			"resources": { "wood" : 5, "mercury": 2, "ore": 5, "sulfur": 2, "crystal": 2, "gems": 2, "gold": 5000 },
+			"resources": { "wood" : 10, "mercury": 4, "ore": 10, "sulfur": 4, "crystal": 4, "gems": 4, "gold": 10000 },
 			"globalBonuses": [],
 			"battleBonuses": []
 		},
 		"knight":
 		{
-			"resources": { "wood" : 10, "mercury": 4, "ore": 10, "sulfur": 4, "crystal": 4, "gems": 4, "gold": 7500 },
-			"globalBonuses": [],
+			"resources": { "wood" : 18, "mercury": 8, "ore": 18, "sulfur": 8, "crystal": 8, "gems": 8, "gold": 16000 },
+			"globalBonuses": [ { "type": "CREATURE_GROWTH_PERCENT", "val": 15 } ],
 			"battleBonuses": []
 		},
 		"rook":
 		{
-			"resources": { "wood" : 15, "mercury": 7, "ore": 15, "sulfur": 7, "crystal": 7, "gems": 7, "gold": 10000 },
-			"globalBonuses": [],
+			"resources": { "wood" : 28, "mercury": 14, "ore": 28, "sulfur": 14, "crystal": 14, "gems": 14, "gold": 26000 },
+			"globalBonuses": [ { "type": "CREATURE_GROWTH_PERCENT", "val": 30 } ],
 			"battleBonuses": []
 		},
 		"queen":
 		{
-			"resources": { "wood" : 15, "mercury": 7, "ore": 15, "sulfur": 7, "crystal": 7, "gems": 7, "gold": 10000 },
-			"globalBonuses": [],
+			"resources": { "wood" : 50, "mercury": 25, "ore": 50, "sulfur": 25, "crystal": 25, "gems": 25, "gold": 55000 },
+			"globalBonuses": [ { "type": "CREATURE_GROWTH_PERCENT", "val": 70 } ],
 			"battleBonuses": []
 		},
 		"king":
 		{
-			"resources": { "wood" : 15, "mercury": 7, "ore": 15, "sulfur": 7, "crystal": 7, "gems": 7, "gold": 10000 },
-			"globalBonuses": [],
+			"resources": { "wood" : 80, "mercury": 40, "ore": 80, "sulfur": 40, "crystal": 40, "gems": 40, "gold": 100000 },
+			"globalBonuses": [ { "type": "CREATURE_GROWTH_PERCENT", "val": 120 } ],
 			"battleBonuses": []
 		}
 	},

@@ -31,6 +31,7 @@
 #include "../lib/IGameSettings.h"
 #include "../lib/ScriptHandler.h"
 #include "../lib/StartInfo.h"
+#include "../lib/campaign/CampaignState.h"
 #include "../lib/TerrainHandler.h"
 #include "../lib/GameLibrary.h"
 #include "../lib/int3.h"
@@ -172,7 +173,8 @@ void CGameHandler::levelUpHero(const CGHeroInstance * hero)
 		sendAndApply(hlu);
 		levelUpHero(hero);
 	}
-	else if (hlu.skills.size() == 1 || !hero->getOwner().isValidPlayer())
+	else if (hlu.skills.size() == 1 || !hero->getOwner().isValidPlayer()
+		|| (hero->getOwner().isValidPlayer() && !gameInfo().getPlayerState(hero->getOwner())->human)) //auto-pick for AI
 	{
 		sendAndApply(hlu);
 		levelUpHero(hero, hlu.skills.front());
@@ -314,7 +316,8 @@ void CGameHandler::levelUpCommander(const CCommanderInstance * c)
 		sendAndApply(clu);
 		levelUpCommander(c);
 	}
-	else if (skillAmount == 1  ||  hero->tempOwner == PlayerColor::NEUTRAL) //choose skill automatically
+	else if (skillAmount == 1  ||  hero->tempOwner == PlayerColor::NEUTRAL
+		|| (hero->tempOwner.isValidPlayer() && !gameInfo().getPlayerState(hero->tempOwner)->human)) //choose skill automatically for AI
 	{
 		sendAndApply(clu);
 		levelUpCommander(c, *RandomGeneratorUtil::nextItem(clu.skills, getRandomGenerator()));
@@ -332,6 +335,21 @@ void CGameHandler::expGiven(const CGHeroInstance *hero)
 		levelUpHero(hero);
 	else if (hero->getCommander() && hero->getCommander()->gainsLevel())
 		levelUpCommander(hero->getCommander());
+	else if (hero->tempOwner.isValidPlayer() && uiReadyForDialogs.contains(hero->tempOwner))
+	{
+		const auto * pState = gameState().getPlayerState(hero->tempOwner);
+		if (pState && pState->human)
+		{
+			for (const CGHeroInstance * h : pState->getHeroes())
+			{
+				if (h && h != hero && h->gainsLevel())
+				{
+					levelUpHero(h);
+					return;
+				}
+			}
+		}
+	}
 }
 
 void CGameHandler::giveStackExperience(const CArmedInstance * army, TExpType val)
@@ -644,6 +662,44 @@ void CGameHandler::onAdvInterfaceReady(PlayerColor player)
 
 	logGlobal->trace("AdvInterfaceReady received for player %s", player);
 
+	// Roguelike HERO_EXPERIENCE bonus: hero->exp was set during campaign init but hero->level
+	// was not updated (so the player can choose skills interactively). Now that the UI is ready,
+	// trigger the level-up flow for any human-player hero that still needs to level up.
+	// We call levelUpHero() directly — this creates CHeroLevelUpDialogQuery objects which
+	// will be prompted immediately (UI is ready) or queued behind any existing top query.
+	if(gameState().getStartInfo()->campState && gameState().getStartInfo()->campState->isRoguelikeCampaign())
+	{
+		const auto * pState = gameState().getPlayerState(player);
+		if(pState && pState->human)
+		{
+			for(const CGHeroInstance * hero : pState->getHeroes())
+			{
+				if(!hero || !hero->gainsLevel())
+					continue;
+
+				// If a CHeroLevelUpDialogQuery already exists for this hero (e.g. created by
+				// the Academy of Battle Scholars during onPlayerTurnStarted before UI was ready),
+				// don't create a duplicate — the existing query will be exposed via onExposure below.
+				bool alreadyQueued = false;
+				for(const auto & q : queries->allQueries())
+				{
+					const auto * lvlQ = dynamic_cast<const CHeroLevelUpDialogQuery *>(q.get());
+					if(lvlQ && lvlQ->hero == hero)
+					{
+						alreadyQueued = true;
+						break;
+					}
+				}
+				if(!alreadyQueued)
+					levelUpHero(hero);
+
+				// Only start one hero's level-up chain at a time. When this hero's
+				// chain completes, expGiven() will trigger the next hero's level-ups.
+				break;
+			}
+		}
+	}
+
 	// Kick top query for this player: if it's a dialog query waiting for UI, it should prompt now.
 	auto top = queries->topQuery(player);
 	if(!top)
@@ -749,7 +805,13 @@ void CGameHandler::onNewTurn()
 	newTurnProcessor->onNewTurn();
 
 	if (!firstTurn)
+	{
 		checkVictoryLossConditionsForAll(); // check for map turn limit
+		if(gameServer().getState() != EServerState::SHUTDOWN)
+			checkQuickDominanceVictory();
+		if(gameServer().getState() != EServerState::SHUTDOWN)
+			checkDragonSiegeTimeLimit();
+	}
 
 	//call objects
 	for (auto & elem : gameState().getMap().getObjects())
@@ -1023,7 +1085,8 @@ bool CGameHandler::moveHero(ObjectInstanceID hid, int3 dst, EMovementMode moveme
 	if (settings["general"]["saveBeforeVisit"].Bool() &&
 		gameInfo().getPlayerState(h->getOwner())->human &&
 	   (guardian || objectToVisit) &&
-	   movementMode == EMovementMode::STANDARD)
+	   movementMode == EMovementMode::STANDARD &&
+	   !(gs->getStartInfo()->campState && gs->getStartInfo()->campState->isRoguelikeCampaign()))
 		save("Saves/BeforeVisitSave", PlayerColor::CANNOT_DETERMINE);
 
 	if (!transit && embarking)
@@ -1049,6 +1112,39 @@ bool CGameHandler::moveHero(ObjectInstanceID hid, int3 dst, EMovementMode moveme
 			: IGNORE_GUARDS;
 
 		doMove(TryMoveHero::TELEPORTATION, guardsCheck, DONT_VISIT_DEST, LEAVING_TILE);
+
+		// Built-in rule: PORTAL_ARMY_LOSS_TOWN_PORTAL — lose 15% army on teleportation
+		// Only apply for monolith/subterranean gate (not town portal/castle gate/dimension door)
+		{
+			const auto & cs = gameState().getStartInfo()->campState;
+			if(cs && cs->hasBuiltInRule(RoguelikeBuiltInRuleType::PORTAL_ARMY_LOSS_TOWN_PORTAL)
+				&& movementMode != EMovementMode::DIMENSION_DOOR
+				&& movementMode != EMovementMode::CASTLE_GATE)
+			{
+				const auto * ps = gameInfo().getPlayerState(h->getOwner());
+				if(ps && ps->isHuman())
+				{
+					auto * mutableHero = const_cast<CGHeroInstance *>(h);
+					for(auto & [slot, stack] : mutableHero->stacks)
+					{
+						int oldCount = stack->getCount();
+						int loss = std::max(1, oldCount * 15 / 100);
+						int newCount = std::max(1, oldCount - loss);
+						if(newCount != oldCount)
+						{
+						ChangeStackCount csc;
+						csc.army = mutableHero->id;
+						csc.slot = slot;
+						csc.count = newCount;
+						csc.mode = ChangeValueMode::ABSOLUTE;
+						sendAndApply(csc);
+						}
+					}
+					logGlobal->info("BUILTIN PORTAL_ARMY_LOSS: hero %s lost 15%% army from portal",
+						h->getNameTranslated());
+				}
+			}
+		}
 
 		// visit town for town portal / castle gates
 		// do not visit any other objects, e.g. monoliths to avoid double-teleporting
@@ -1143,6 +1239,48 @@ void CGameHandler::setOwner(const CGObjectInstance * obj, const PlayerColor owne
 		{
 			if (t->hasBuilt(BuildingSubID::PORTAL_OF_SUMMONING))
 				setPortalDwelling(t);//set initial creatures for all portals of summoning
+		}
+	}
+
+	// Built-in rule: QUARTER_GOLD_MINE_BONUS — +2000 gold on any mine capture
+	const auto & campState = gameState().getStartInfo()->campState;
+	if(campState && campState->hasBuiltInRule(RoguelikeBuiltInRuleType::QUARTER_GOLD_MINE_BONUS)
+		&& owner.isValidPlayer())
+	{
+		const auto * ps = gameInfo().getPlayerState(owner);
+		if(ps && ps->isHuman())
+		{
+			const auto * mine = dynamic_cast<const CGMine *>(obj);
+			if(mine)
+			{
+				TResources bonus;
+				bonus[EGameResID::GOLD] = 2000;
+				giveResources(owner, bonus);
+				logGlobal->info("BUILTIN QUARTER_GOLD_MINE_BONUS: +2000 gold for capturing mine (res=%d)", mine->producedResource.getNum());
+			}
+		}
+	}
+
+	// Built-in rule: AUTO_CAPTURE_ZONE_MINES — capture all mines near a captured town
+	if(campState && campState->hasBuiltInRule(RoguelikeBuiltInRuleType::AUTO_CAPTURE_ZONE_MINES)
+		&& town && owner.isValidPlayer())
+	{
+		const auto * ps = gameInfo().getPlayerState(owner);
+		if(ps && ps->isHuman())
+		{
+			int3 townPos = town->visitablePos();
+			for(auto & mapObj : gameState().getMap().objects)
+			{
+				if(!mapObj) continue;
+				auto * mine = dynamic_cast<CGMine *>(mapObj.get());
+				if(!mine || mine->tempOwner == owner) continue;
+				if(townPos.dist2d(mine->visitablePos()) <= 15)
+				{
+					setObjPropertyID(mine->id, ObjProperty::OWNER, owner);
+					logGlobal->info("BUILTIN AUTO_CAPTURE_ZONE_MINES: auto-captured mine at %s",
+						mine->visitablePos().toString());
+				}
+			}
 		}
 	}
 }
@@ -1988,6 +2126,46 @@ bool CGameHandler::arrangeStacks(ObjectInstanceID id1, ObjectInstanceID id2, ui8
 		return false;
 	};
 
+	// Roguelike creature-type restrictions on main/extra hero.
+	const auto * rlSI = gameInfo().getStartInfo();
+	const bool rlActive = rlSI && rlSI->campState && rlSI->campState->isRoguelikeCampaign();
+	const bool rlRangedOnly = rlActive && rlSI->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::RANGED_ONLY_ARCHERY);
+	const bool rlMeleeOnly  = rlActive && rlSI->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::NO_RANGED_SPEED_BONUS);
+	const bool rlSingleSlot = rlActive && rlSI->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::SINGLE_SLOT_DOUBLE_GROWTH);
+
+	auto isRestrictedHero = [&](const CArmedInstance * army) -> bool
+	{
+		if(!rlActive) return false;
+		const auto * hero = dynamic_cast<const CGHeroInstance *>(army);
+		if(!hero) return false;
+		const HeroTypeID heroType = hero->getHeroTypeID();
+		return heroType == rlSI->campState->getLockedHero()
+			|| heroType == gameState().getRoguelikeExtraHeroType();
+	};
+
+	auto violatesCreatureTypeRule = [&](const CArmedInstance * destArmy, const CCreature * cr) -> bool
+	{
+		if(!cr || !isRestrictedHero(destArmy))
+			return false;
+		const bool isShooter = cr->getBonusBearer()->hasBonusOfType(BonusType::SHOOTER);
+		if(rlRangedOnly && !isShooter) return true;
+		if(rlMeleeOnly && isShooter) return true;
+		return false;
+	};
+
+	auto violatesSingleSlotRule = [&](const CArmedInstance * destArmy, const CCreature * cr, SlotID destSlot) -> bool
+	{
+		if(!rlSingleSlot || !cr || !isRestrictedHero(destArmy))
+			return false;
+		for(const auto & [slot, stack] : destArmy->stacks)
+		{
+			if(slot == destSlot) continue;
+			if(stack->getCreatureID() != cr->getId())
+				return true;
+		}
+		return false;
+	};
+
 	if (what==1) //swap
 	{
 		if (((s1->tempOwner != player && s1->tempOwner != PlayerColor::UNFLAGGABLE) && s1->getStackCount(p1))
@@ -2013,6 +2191,15 @@ bool CGameHandler::arrangeStacks(ObjectInstanceID id1, ObjectInstanceID id2, ui8
 		else if (s2->slotEmpty(p2) && notRemovable(s1))
 			return false;
 
+		if(!s2->slotEmpty(p2) && violatesCreatureTypeRule(s1, s2->getCreature(p2)))
+			return false;
+		if(!s1->slotEmpty(p1) && violatesCreatureTypeRule(s2, s1->getCreature(p1)))
+			return false;
+		if(!s2->slotEmpty(p2) && violatesSingleSlotRule(s1, s2->getCreature(p2), p1))
+			return false;
+		if(!s1->slotEmpty(p1) && violatesSingleSlotRule(s2, s1->getCreature(p1), p2))
+			return false;
+
 		swapStacks(sl1, sl2);
 	}
 	else if (what==2)//merge
@@ -2027,6 +2214,9 @@ bool CGameHandler::arrangeStacks(ObjectInstanceID id1, ObjectInstanceID id2, ui8
 			return false;
 		}
 		else if (notRemovable(s1))
+			return false;
+
+		if(violatesCreatureTypeRule(s2, s1->getCreature(p1)))
 			return false;
 
 		moveStack(sl1, sl2);
@@ -2050,6 +2240,10 @@ bool CGameHandler::arrangeStacks(ObjectInstanceID id1, ObjectInstanceID id2, ui8
 			return false;
 		}
 
+		if(violatesCreatureTypeRule(s2, s1->getCreature(p1)))
+			return false;
+		if(violatesSingleSlotRule(s2, s1->getCreature(p1), p2))
+			return false;
 
 		if (vstd::contains(S2.stacks,p2))	 //dest. slot not free - it must be "rebalancing"...
 		{
@@ -2180,9 +2374,12 @@ bool CGameHandler::buildStructure(ObjectInstanceID tid, BuildingID requestedID, 
 			SetAvailableCreatures ssi;
 			ssi.tid = t->id;
 			ssi.creatures = t->creatures;
-			if (ssi.creatures[level].second.empty()) // first creature in a dwelling
-				ssi.creatures[level].first = crea->getGrowth();
-			ssi.creatures[level].second.push_back(crea->getId());
+			if (upgradeNumber == 0)
+			{
+				ssi.creatures[level].first += crea->getGrowth();
+			}
+			if (!vstd::contains(ssi.creatures[level].second, crea->getId()))
+				ssi.creatures[level].second.push_back(crea->getId());
 			sendAndApply(ssi);
 		}
 		if(t->getTown()->buildings.at(buildingID)->subId == BuildingSubID::PORTAL_OF_SUMMONING)
@@ -2241,11 +2438,12 @@ bool CGameHandler::buildStructure(ObjectInstanceID tid, BuildingID requestedID, 
 	for(auto builtID : ns.bid)
 		processBeforeBuiltStructure(builtID);
 
-	//Take cost
+	//Take cost (getBuildingCost applies roguelike discount when applicable)
 	if(!force)
 	{
-		giveResources(t->tempOwner, -requestedBuilding->resources);
-		statistics->accumulatedValues[t->tempOwner].spentResourcesForBuildings += requestedBuilding->resources;
+		const TResources actualCost = t->getBuildingCost(requestedID);
+		giveResources(t->tempOwner, -actualCost);
+		statistics->accumulatedValues[t->tempOwner].spentResourcesForBuildings += actualCost;
 	}
 
 	//We know what has been built, apply changes. Do this as final step to properly update town window
@@ -2269,6 +2467,48 @@ bool CGameHandler::buildStructure(ObjectInstanceID tid, BuildingID requestedID, 
 
 	// now when everything is built - reveal tiles for lookout tower
 	changeFogOfWar(t->getSightCenter(), t->getSightRadius(), t->getOwner(), ETileVisibility::REVEALED);
+
+	// Roguelike: auto-grant Grail (Wonder) when all other buildings are completed in starting town
+	if(!force && !t->hasBuilt(BuildingID::GRAIL))
+	{
+		const auto * siGrail = gameInfo().getStartInfo();
+		if(siGrail && siGrail->campState && siGrail->campState->isRoguelikeCampaign())
+		{
+			const int32_t startID = siGrail->campState->getRoguelikeStartingTownObjectID();
+			if(startID >= 0 && t->id.getNum() == startID)
+			{
+				bool allBuilt = true;
+				for(const auto & build : t->getTown()->buildings)
+				{
+					if(build.first == BuildingID::SHIP)
+						continue;
+					if(build.second->mode == CBuilding::BUILD_GRAIL)
+						continue;
+					if(build.second->mode == CBuilding::BUILD_SPECIAL)
+						continue;
+					if(!t->hasBuilt(build.first))
+					{
+						allBuilt = false;
+						break;
+					}
+				}
+				if(allBuilt)
+				{
+					InfoWindow iw;
+					iw.player = t->tempOwner;
+					iw.type   = EInfoWindowMode::MODAL;
+					iw.text.appendRawString(
+						"All buildings completed!\n\n"
+						"Your city has reached its full potential.\n"
+						"As a reward, the Wonder has been erected!");
+					iw.components.emplace_back(ComponentType::BUILDING, BuildingTypeUniqueID(t->getFactionID(), BuildingID::GRAIL));
+					sendAndApply(iw);
+
+					buildStructure(tid, BuildingID::GRAIL, true);
+				}
+			}
+		}
+	}
 
 	if (!force)
 	{
@@ -2414,6 +2654,34 @@ bool CGameHandler::recruitCreatures(ObjectInstanceID objid, ObjectInstanceID dst
 		COMPLAIN_RET_FALSE_IF(!hero || hero->getOwner() != player, "Cannot recruit: can only recruit to owned hero!");
 	}
 
+	// Roguelike creature-type / single-slot restrictions on main/extra hero.
+	if(hero && !warMachine)
+	{
+		const auto * si = gameInfo().getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign())
+		{
+			const HeroTypeID heroType = hero->getHeroTypeID();
+			const bool restricted = heroType == si->campState->getLockedHero()
+				|| heroType == gameState().getRoguelikeExtraHeroType();
+			if(restricted)
+			{
+				const bool isShooter = c->getBonusBearer()->hasBonusOfType(BonusType::SHOOTER);
+				if(si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::RANGED_ONLY_ARCHERY) && !isShooter)
+					return false;
+				if(si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::NO_RANGED_SPEED_BONUS) && isShooter)
+					return false;
+				if(si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::SINGLE_SLOT_DOUBLE_GROWTH))
+				{
+					for(const auto & [slot, stack] : hero->stacks)
+					{
+						if(stack->getCreatureID() != crid)
+							return false;
+					}
+				}
+			}
+		}
+	}
+
 	//verify
 	bool found = false;
 	int level = 0;
@@ -2437,8 +2705,90 @@ bool CGameHandler::recruitCreatures(ObjectInstanceID objid, ObjectInstanceID dst
 	}
 	SlotID slot = army->getSlotFor(crid);
 
+	// Roguelike: compute creature recruit cost discount (same conditions as building cost).
+	double recruitDiscount = 1.0;
+	if(town)
+	{
+		const auto * si = gameInfo().getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign())
+		{
+			const int32_t startID = si->campState->getRoguelikeStartingTownObjectID();
+			if(startID >= 0 && town->id.getNum() == startID)
+			{
+				const HeroTypeID mainHeroType = si->campState->getLockedHero();
+				bool extraHeroRecruitDiscount = false;
+				for(const auto & b : si->campState->getPersistentBonuses())
+					if(b.getType() == CampaignBonusType::EXTRA_HERO_RECRUIT_DISCOUNT)
+					{ extraHeroRecruitDiscount = true; break; }
+				if(!extraHeroRecruitDiscount && si->campState->currentScenario().has_value())
+					for(const auto & b : si->campState->getBonuses(*si->campState->currentScenario()))
+						if(b.getType() == CampaignBonusType::EXTRA_HERO_RECRUIT_DISCOUNT)
+						{ extraHeroRecruitDiscount = true; break; }
+
+				int discountHeroes = 0;
+				const auto * garrison = town->getGarrisonHero();
+				const auto * visiting = town->getVisitingHero();
+
+				auto isMain = [&](const CGHeroInstance * h) {
+					return h && mainHeroType.hasValue() && h->getHeroTypeID() == mainHeroType;
+				};
+
+				if(garrison && isMain(garrison)) ++discountHeroes;
+				if(visiting && isMain(visiting)) ++discountHeroes;
+				if(extraHeroRecruitDiscount)
+				{
+					if(garrison && !isMain(garrison)) ++discountHeroes;
+					if(visiting && !isMain(visiting)) ++discountHeroes;
+				}
+			if(discountHeroes > 0)
+				recruitDiscount = std::max(0.0, 1.0 - discountHeroes * 0.10);
+			}
+
+			if(si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::BUILDING_COST_RECRUITMENT))
+			{
+				const auto * ownerPS = gameInfo().getPlayerState(town->getOwner());
+				if(ownerPS && ownerPS->isHuman())
+				{
+					int buildCount = 0;
+					const int32_t startID = si->campState->getRoguelikeStartingTownObjectID();
+					if(startID >= 0)
+					{
+						const auto * startTown = gameState().getTown(ObjectInstanceID(startID));
+						if(startTown)
+							buildCount = static_cast<int>(startTown->getBuildings().size());
+					}
+					double costPct = std::min(100.0, 5.0 + buildCount * 12.0);
+					logGlobal->info("BUILDING_COST_RECRUITMENT (server): startID=%d buildCount=%d costPct=%.1f recruitDiscount=%.4f",
+						startID, buildCount, costPct, recruitDiscount);
+					recruitDiscount *= costPct / 100.0;
+				}
+			}
+		}
+	}
+
+	auto applyDiscount = [&](TResources res) -> TResources
+	{
+		if(recruitDiscount < 1.0)
+			for(GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
+				res[r] = static_cast<int>(std::ceil(res[r] * recruitDiscount));
+		return res;
+	};
+
+	const TResources discountedUnitCost = applyDiscount(c->getFullRecruitCost());
+
+	// Compute max affordable amount using discounted cost.
+	auto maxAffordable = [&]() -> int32_t
+	{
+		const auto & res = gameInfo().getPlayerState(army->tempOwner)->resources;
+		int32_t maxAmt = std::numeric_limits<int32_t>::max();
+		for(GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
+			if(discountedUnitCost[r] > 0)
+				maxAmt = std::min(maxAmt, static_cast<int32_t>(res[r] / discountedUnitCost[r]));
+		return maxAmt;
+	};
+
 	if((!found && complain("Cannot recruit: no such creatures!"))
-		|| (cram > LIBRARY->creh->objects.at(crid)->maxAmount(gameInfo().getPlayerState(army->tempOwner)->resources) && complain("Cannot recruit: lack of resources!"))
+		|| (cram > maxAffordable() && complain("Cannot recruit: lack of resources!"))
 		|| (cram <= 0 && complain("Cannot recruit: cram <= 0!"))
 		|| (!slot.validSlot() && !warMachine && complain("Cannot recruit: no available slot!")))
 	{
@@ -2446,7 +2796,7 @@ bool CGameHandler::recruitCreatures(ObjectInstanceID objid, ObjectInstanceID dst
 	}
 
 	//recruit
-	TResources cost = (c->getFullRecruitCost() * cram);
+	TResources cost = (discountedUnitCost * cram);
 	giveResources(army->tempOwner, -cost);
 	statistics->accumulatedValues[army->tempOwner].spentResourcesForArmy += cost;
 
@@ -2570,6 +2920,48 @@ bool CGameHandler::garrisonSwap(ObjectInstanceID tid)
 	const CGTownInstance * town = gameInfo().getTown(tid);
 	if (!town->getGarrisonHero() && town->getVisitingHero()) //visiting => garrison, merge armies: town army => hero army
 	{
+		const auto * si = gameInfo().getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign() && town->stacksCount() > 0)
+		{
+			const auto * hero = town->getVisitingHero();
+			const HeroTypeID heroType = hero->getHeroTypeID();
+			const bool restricted = heroType == si->campState->getLockedHero()
+				|| heroType == gameState().getRoguelikeExtraHeroType();
+
+			if(restricted)
+			{
+				const bool rlRangedOnly = si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::RANGED_ONLY_ARCHERY);
+				const bool rlMeleeOnly  = si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::NO_RANGED_SPEED_BONUS);
+				const bool rlSingleSlot = si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::SINGLE_SLOT_DOUBLE_GROWTH);
+
+				for(const auto & [slot, stack] : town->stacks)
+				{
+					const auto * cr = stack->getCreatureID().toCreature();
+					if(!cr) continue;
+					const bool isShooter = cr->getBonusBearer()->hasBonusOfType(BonusType::SHOOTER);
+					if(rlRangedOnly && !isShooter) return false;
+					if(rlMeleeOnly && isShooter) return false;
+				}
+
+				if(rlSingleSlot)
+				{
+					CreatureID heroCreature;
+					for(const auto & [hslot, hstack] : hero->stacks)
+					{
+						heroCreature = hstack->getCreatureID();
+						break;
+					}
+					if(heroCreature.getNum() >= 0)
+					{
+						for(const auto & [tslot, tstack] : town->stacks)
+						{
+							if(tstack->getCreatureID() != heroCreature)
+								return false;
+						}
+					}
+				}
+			}
+		}
 
 		if (!town->getVisitingHero()->canBeMergedWith(*town))
 		{
@@ -2627,6 +3019,27 @@ bool CGameHandler::moveArtifact(const PlayerColor & player, const ArtifactLocati
 	const auto * dstArtSet = gameState().getArtSet(dst);
 	assert(srcArtSet);
 	assert(dstArtSet);
+
+	// Block equipping artifacts when NULLIFY_ARTIFACTS rule is active
+	auto dstSlotCheck = dst.slot;
+	if(dstSlotCheck == ArtifactPosition::FIRST_AVAILABLE)
+	{
+		const auto * srcArt = srcArtSet->getArt(src.slot);
+		if(srcArt)
+			dstSlotCheck = ArtifactUtils::getArtAnyPosition(dstArtSet, srcArt->getTypeId());
+	}
+	bool isDstEquipment = dstArtSet->bearerType() == ArtBearer::HERO
+		&& ArtifactUtils::isSlotEquipment(dstSlotCheck);
+	if(isDstEquipment)
+	{
+		const auto * si = gameState().getStartInfo();
+		if(si && si->campState && si->campState->currentScenario().has_value())
+		{
+			const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
+			if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
+				COMPLAIN_RET("Cannot equip artifacts: artifacts are nullified this stage!");
+		}
+	}
 
 	// Make sure exchange is even possible between the two heroes.
 	if(!isAllowedExchange(src.artHolder, dst.artHolder))
@@ -2696,6 +3109,17 @@ bool CGameHandler::moveArtifact(const PlayerColor & player, const ArtifactLocati
 
 bool CGameHandler::bulkMoveArtifacts(const PlayerColor & player, ObjectInstanceID srcId, ObjectInstanceID dstId, bool swap, bool equipped, bool backpack)
 {
+	if(equipped)
+	{
+		const auto * si = gameState().getStartInfo();
+		if(si && si->campState && si->campState->currentScenario().has_value())
+		{
+			const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
+			if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
+				COMPLAIN_RET("Cannot equip artifacts: artifacts are nullified this stage!");
+		}
+	}
+
 	// Make sure exchange is even possible between the two heroes.
 	if(!isAllowedExchange(srcId, dstId))
 		COMPLAIN_RET("That heroes cannot make any exchange!");
@@ -2939,6 +3363,14 @@ bool CGameHandler::saveArtifactsCostume(const PlayerColor & player, const Object
 
 bool CGameHandler::switchArtifactsCostume(const PlayerColor & player, const ObjectInstanceID & heroID, uint32_t costumeIdx)
 {
+	const auto * si = gameState().getStartInfo();
+	if(si && si->campState && si->campState->currentScenario().has_value())
+	{
+		const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
+		if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
+			COMPLAIN_RET("Cannot equip artifacts: artifacts are nullified this stage!");
+	}
+
 	const auto * artSet = gameState().getArtSet(heroID);
 	COMPLAIN_RET_FALSE_IF(artSet == nullptr, "switchArtifactsCostume: wrong hero's ID");
 	const auto * playerState = gameInfo().getPlayerState(player);
@@ -3658,6 +4090,21 @@ void CGameHandler::checkVictoryLossConditionsForPlayer(PlayerColor player)
 
 	if (victoryLossCheckResult.victory() || victoryLossCheckResult.loss())
 	{
+		if(victoryLossCheckResult.victory())
+		{
+			const auto * si = gameState().getStartInfo();
+			if(si && si->campState && si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::DOMINANCE_LIVES_NO_WALLS))
+			{
+				const auto * ps = gameInfo().getPlayerState(player);
+				if(ps && ps->isHuman())
+				{
+					si->campState->spendRoguelikeLife();
+					logGlobal->warn("[RULE8] Normal victory (non-dominance) with DOMINANCE_LIVES_NO_WALLS: -1 life, now %d",
+						si->campState->getRoguelikeLives());
+				}
+			}
+		}
+
 		InfoWindow iw;
 		getVictoryLossMessage(player, victoryLossCheckResult, iw);
 		sendAndApply(iw);
@@ -3666,6 +4113,8 @@ void CGameHandler::checkVictoryLossConditionsForPlayer(PlayerColor player)
 		peg.player = player;
 		peg.victoryLossCheckResult = victoryLossCheckResult;
 		peg.statistic = *statistics;
+		if(auto cs = gameState().getStartInfo()->campState)
+			peg.isAutoAdventure = cs->isAutoAdventureInProgress();
 		addStatistics(peg.statistic); // add last turn befor win / loss
 		sendAndApply(peg);
 
@@ -3734,23 +4183,253 @@ void CGameHandler::checkVictoryLossConditionsForPlayer(PlayerColor player)
 					sendAndApply(iwOthers);
 				}
 			}
-			checkVictoryLossConditions(playerColors);
+		checkVictoryLossConditions(playerColors);
 
-			bool hasAlivePlayers = false;
-			for (auto pc : playerColors)
-				if (gameInfo().getPlayerState(pc)->status == EPlayerStatus::INGAME)
-					hasAlivePlayers = true;
+		bool hasAlivePlayers = false;
+		for (auto pc : playerColors)
+			if (gameInfo().getPlayerState(pc)->status == EPlayerStatus::INGAME)
+				hasAlivePlayers = true;
 
-			// everyone lost (e.g. time runs out)
-			if (!hasAlivePlayers)
-				gameServer().setState(EServerState::SHUTDOWN);
+		// In a roguelike campaign the client will respond to the human player's defeat by
+		// sending ABANDON_STAGE, which restarts the stage.  We must keep the server network
+		// alive until that packet arrives, so skip the shutdown here.  Also skip resuming
+		// the turn order: there is no point giving the AI more turns when we are about to
+		// reset the whole stage anyway.
+		const bool isRoguelikeCampaignHumanDefeat = p->human
+			&& gameState().getStartInfo()->campState
+			&& gameState().getStartInfo()->campState->isRoguelikeCampaign();
 
-			// give turn to next player(s)
-			// FIXME: this may cause multiple calls to resumeTurnOrder if multiple players lose in chain reaction
-			if(gameServer().getState() != EServerState::SHUTDOWN)
-				turnOrder->resumeTurnOrder();
+		// everyone lost (e.g. time runs out)
+		if (!hasAlivePlayers && !isRoguelikeCampaignHumanDefeat)
+			gameServer().setState(EServerState::SHUTDOWN);
+
+		// give turn to next player(s)
+		// FIXME: this may cause multiple calls to resumeTurnOrder if multiple players lose in chain reaction
+		if(gameServer().getState() != EServerState::SHUTDOWN && !isRoguelikeCampaignHumanDefeat)
+			turnOrder->resumeTurnOrder();
 		}
 	}
+}
+
+void CGameHandler::checkQuickDominanceVictory()
+{
+	const auto * si = gameState().getStartInfo();
+	int hasCamp = (si && si->campState) ? 1 : 0;
+	int qdvOn   = (hasCamp && si->campState->getQuickDominanceVictory()) ? 1 : 0;
+	logGlobal->warn("[QDV] checkQuickDominanceVictory called: hasCamp=%d qdvOn=%d day=%d",
+		hasCamp, qdvOn, gameInfo().getDate(Date::DAY));
+	if(!qdvOn)
+		return;
+
+	if(si->campState->currentScenario() && CampaignState::isBossStage(*si->campState->currentScenario()))
+		return;
+
+	const int currentDay = gameInfo().getDate(Date::DAY);
+
+	// Calculate total faction strength (sum of all heroes) for each player.
+	ui64 humanTotalStrength = 0;
+	ui64 maxAiTotalStrength = 0;
+	PlayerColor winningPlayer = PlayerColor::CANNOT_DETERMINE;
+
+	logGlobal->warn("[QDV] === Day %d faction strength report ===", currentDay);
+
+	for(const auto & [playerColor, playerState] : gameState().players)
+	{
+		if(gameInfo().getPlayerStatus(playerColor) != EPlayerStatus::INGAME)
+			continue;
+
+		ui64 playerTotal = 0;
+		for(const auto * hero : playerState.getHeroes())
+		{
+			if(hero)
+			{
+				ui64 str = hero->getTotalStrength();
+				logGlobal->warn("[QDV]   %s hero '%s': strength=%llu",
+					playerState.isHuman() ? "HUMAN" : "AI",
+					hero->getNameTranslated(),
+					(unsigned long long)str);
+				playerTotal += str;
+			}
+		}
+		logGlobal->warn("[QDV]   %s player total=%llu",
+			playerState.isHuman() ? "HUMAN" : "AI",
+			(unsigned long long)playerTotal);
+
+		if(playerState.isHuman())
+		{
+			humanTotalStrength += playerTotal;
+			if(playerTotal > 0)
+				winningPlayer = playerColor;
+		}
+		else
+		{
+			maxAiTotalStrength = std::max(maxAiTotalStrength, playerTotal);
+		}
+	}
+
+	const ui64 threshold = static_cast<ui64>(static_cast<double>(maxAiTotalStrength) * 1.5);
+	logGlobal->warn("[QDV] Summary: human_total=%llu AI_max_total=%llu threshold(AI*1.5)=%llu day=%d",
+		(unsigned long long)humanTotalStrength, (unsigned long long)maxAiTotalStrength,
+		(unsigned long long)threshold, currentDay);
+
+	// Show a per-turn dominance report to the human player.
+	// Uses MODAL mode so it is never suppressed by autoSkip or infoBarPick on any platform.
+	if(winningPlayer != PlayerColor::CANNOT_DETERMINE && (humanTotalStrength > 0 || maxAiTotalStrength > 0))
+	{
+		InfoWindow statusIw;
+		statusIw.player = winningPlayer;
+		statusIw.type   = EInfoWindowMode::MODAL;
+		std::string statusText =
+			std::string("Turn ") + std::to_string(currentDay) + " - Dominance Report\n\n"
+			"Your total strength:  " + std::to_string(humanTotalStrength) + "\n"
+			"Strongest AI total:   " + std::to_string(maxAiTotalStrength) + "\n"
+			"Trigger threshold (x1.5): " + std::to_string(threshold);
+		if(currentDay < 18)
+			statusText += "\n\n(Dominance victory available from Day 18)";
+		else if(humanTotalStrength > threshold)
+			statusText += "\n\nDominance Victory incoming!";
+		else
+			statusText += "\n\nNeed " + std::to_string(threshold - humanTotalStrength) + " more to claim dominance.";
+		statusIw.text.appendRawString(statusText);
+		sendAndApply(statusIw);
+	}
+
+	// Only trigger dominance victory after day 18+.
+	if(currentDay < 18)
+	{
+		logGlobal->warn("[QDV] Victory check skipped: day %d < 18", currentDay);
+		return;
+	}
+
+	if(humanTotalStrength == 0 || maxAiTotalStrength == 0)
+	{
+		logGlobal->warn("[QDV] Victory check skipped: one side has no heroes.");
+		return;
+	}
+
+	if(humanTotalStrength <= threshold)
+	{
+		logGlobal->warn("[QDV] No trigger: human_total(%llu) <= threshold(%llu)",
+			(unsigned long long)humanTotalStrength, (unsigned long long)threshold);
+		return;
+	}
+
+	logGlobal->warn("[QDV] *** DOMINANCE VICTORY TRIGGERED! human_total=%llu > threshold=%llu ***",
+		(unsigned long long)humanTotalStrength, (unsigned long long)threshold);
+
+	if(si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::DOMINANCE_LIVES_NO_WALLS))
+	{
+		si->campState->gainRoguelikeLife(5);
+		logGlobal->warn("[QDV] DOMINANCE_LIVES_NO_WALLS: +1 life, now %d", si->campState->getRoguelikeLives());
+	}
+
+	// Build victory / defeat messages (single InfoWindow, same pattern as checkVictoryLossConditionsForPlayer).
+	MetaString toSelf;
+	toSelf.appendRawString(
+		std::string("Dominance Victory!\n\n"
+		"Your forces have grown overwhelmingly powerful.\n"
+		"No enemy can challenge you any longer.\n\n"
+		"Your total army: ") + std::to_string(humanTotalStrength) +
+		"\nStrongest AI total x1.5: " + std::to_string(threshold));
+
+	MetaString toOthers;
+	toOthers.appendRawString("The player's forces have achieved total dominance!");
+
+	auto result = EVictoryLossCheckResult::victory(toSelf, toOthers);
+
+	// Announce and end the game — mirror checkVictoryLossConditionsForPlayer().
+	InfoWindow iw;
+	getVictoryLossMessage(winningPlayer, result, iw);
+	sendAndApply(iw);
+
+	PlayerEndsGame peg;
+	peg.player             = winningPlayer;
+	peg.victoryLossCheckResult = result;
+	peg.statistic          = *statistics;
+	if(auto cs = gameState().getStartInfo()->campState)
+		peg.isAutoAdventure = cs->isAutoAdventureInProgress();
+	addStatistics(peg.statistic);
+	sendAndApply(peg);
+
+	turnOrder->removePlayer(winningPlayer);
+
+	for(const auto & playerIt : gameState().players)
+	{
+		if(playerIt.first == winningPlayer)
+			continue;
+		if(gameInfo().getPlayerState(playerIt.first)->status != EPlayerStatus::INGAME)
+			continue;
+
+		peg.player = playerIt.first;
+		peg.victoryLossCheckResult =
+			(gameInfo().getPlayerRelations(winningPlayer, playerIt.first) == PlayerRelations::ALLIES)
+			? result
+			: result.invert();
+
+		InfoWindow iwOthers;
+		getVictoryLossMessage(winningPlayer, peg.victoryLossCheckResult, iwOthers);
+		iwOthers.player = playerIt.first;
+		sendAndApply(iwOthers);
+		sendAndApply(peg);
+	}
+
+	gameServer().setState(EServerState::SHUTDOWN);
+}
+
+void CGameHandler::checkDragonSiegeTimeLimit()
+{
+	const auto * si = gameState().getStartInfo();
+	if(!si || !si->campState || !si->campState->isRoguelikeCampaign())
+		return;
+	if(!si->campState->currentScenario()
+		|| !CampaignState::isBossStage(*si->campState->currentScenario()))
+		return;
+	if(si->campState->getRoguelikeBossType() != RoguelikeBossType::DRAGON_SIEGE)
+		return;
+
+	static constexpr int TIME_LIMIT_DAYS = 36;
+	const int currentDay = gameInfo().getDate(Date::DAY);
+	const int remaining = TIME_LIMIT_DAYS - currentDay;
+
+	PlayerColor humanPlayer = PlayerColor::CANNOT_DETERMINE;
+	for(const auto & [color, ps] : gameState().players)
+		if(ps.isHuman()) { humanPlayer = color; break; }
+	if(humanPlayer == PlayerColor::CANNOT_DETERMINE)
+		return;
+
+	if(remaining <= 0)
+	{
+		InfoWindow iw;
+		iw.player = humanPlayer;
+		iw.type = EInfoWindowMode::MODAL;
+		iw.text.appendRawString("The Dragon's fortress is now impregnable.\nYou have run out of time.");
+		sendAndApply(iw);
+
+		MetaString toSelf;
+		toSelf.appendRawString("Dragon Siege: Time has expired!\nThe fortress has become impregnable.");
+		MetaString toOthers;
+		toOthers.appendRawString("The player failed to breach the Dragon's fortress in time!");
+
+		auto result = EVictoryLossCheckResult::defeat(toSelf, toOthers);
+
+		PlayerEndsGame peg;
+		peg.player = humanPlayer;
+		peg.victoryLossCheckResult = result;
+		peg.statistic = *statistics;
+		addStatistics(peg.statistic);
+		sendAndApply(peg);
+
+		turnOrder->removePlayer(humanPlayer);
+		gameServer().setState(EServerState::SHUTDOWN);
+		return;
+	}
+
+	InfoWindow iw;
+	iw.player = humanPlayer;
+	iw.text.appendRawString(
+		"Dragon Siege: " + std::to_string(remaining) + " day(s) remaining.\n"
+		"The fortress grows stronger each day.");
+	sendAndApply(iw);
 }
 
 void CGameHandler::getVictoryLossMessage(PlayerColor player, const EVictoryLossCheckResult & victoryLossCheckResult, InfoWindow & out) const
@@ -3779,6 +4458,70 @@ bool CGameHandler::dig(const CGHeroInstance *h)
 	iw.player = h->tempOwner;
 	if (gameState().getMap().grailPos == h->visitablePos())
 	{
+		const auto * si = gameState().getStartInfo();
+		bool grailVictoryAllowed = si && si->campState && si->campState->isRoguelikeCampaign();
+		if(grailVictoryAllowed && si->campState->currentScenario()
+			&& CampaignState::isBossStage(*si->campState->currentScenario()))
+		{
+			const auto bt = si->campState->getRoguelikeBossType();
+			if(bt == RoguelikeBossType::DARK_MIRROR || bt == RoguelikeBossType::DRAGON_SIEGE)
+				grailVictoryAllowed = false;
+		}
+		if (grailVictoryAllowed)
+		{
+			iw.text.appendRawString("You have unearthed the Holy Grail!\nInstant Victory!");
+			iw.soundID = soundBase::ULTIMATEARTIFACT;
+			sendAndApply(iw);
+
+			PlayerColor winningPlayer = h->tempOwner;
+
+			MetaString toSelf;
+			toSelf.appendRawString("Holy Grail Victory!\n\nYour hero has unearthed the legendary Grail.\nThe stage is yours!");
+
+			MetaString toOthers;
+			toOthers.appendRawString("The enemy has found the Holy Grail and claimed victory!");
+
+			auto result = EVictoryLossCheckResult::victory(toSelf, toOthers);
+
+			InfoWindow iwVictory;
+			getVictoryLossMessage(winningPlayer, result, iwVictory);
+			sendAndApply(iwVictory);
+
+			PlayerEndsGame peg;
+			peg.player = winningPlayer;
+			peg.victoryLossCheckResult = result;
+			peg.statistic = *statistics;
+			if (auto cs = gameState().getStartInfo()->campState)
+				peg.isAutoAdventure = cs->isAutoAdventureInProgress();
+			addStatistics(peg.statistic);
+			sendAndApply(peg);
+
+			turnOrder->removePlayer(winningPlayer);
+
+			for (const auto & playerIt : gameState().players)
+			{
+				if (playerIt.first == winningPlayer)
+					continue;
+				if (gameInfo().getPlayerState(playerIt.first)->status != EPlayerStatus::INGAME)
+					continue;
+
+				peg.player = playerIt.first;
+				peg.victoryLossCheckResult =
+					(gameInfo().getPlayerRelations(winningPlayer, playerIt.first) == PlayerRelations::ALLIES)
+					? result
+					: result.invert();
+
+				InfoWindow iwOthers;
+				getVictoryLossMessage(winningPlayer, peg.victoryLossCheckResult, iwOthers);
+				iwOthers.player = playerIt.first;
+				sendAndApply(iwOthers);
+				sendAndApply(peg);
+			}
+
+			gameServer().setState(EServerState::SHUTDOWN);
+			return true;
+		}
+
 		ArtifactID grail = ArtifactID::GRAIL;
 
 		iw.text.appendLocalString(EMetaText::GENERAL_TXT, 58); //"Congratulations! After spending many hours digging here, your hero has uncovered the " ...
@@ -4215,14 +4958,33 @@ bool CGameHandler::isBlockedByQueries(const CPackForServer *pack, PlayerColor pl
 	if (dynamic_cast<const SaveLocalState *>(pack) != nullptr)
 		return false;
 
+	// Save operations (autosave and manual) must never be blocked by a pending dialog query.
+	// TimerPauseQuery already exempts SaveGame; extend that to all query types here.
+	if (dynamic_cast<const SaveGame *>(pack) != nullptr)
+		return false;
+
 	auto query = queries->topQuery(player);
 	if (query && query->blocksPack(pack))
 	{
-		complain(boost::str(boost::format(
-			"\r\n| Player \"%s\" has to answer queries before attempting any further actions.\r\n| Top Query: \"%s\"\r\n")
-			% boost::to_upper_copy<std::string>(player.toString())
-			% query->toString()
-		));
+		// MoveHero packets can legitimately arrive while a blocking dialog query is pending
+		// due to a client-side race: the client sends the next movement step before the
+		// BlockingDialog packet arrives (because PackageReceived is sent before side effects).
+		// visitMoveHero already handles mid-movement query interruptions gracefully, so
+		// suppress the broadcast for this expected race condition to avoid confusing players.
+		if(dynamic_cast<const MoveHero *>(pack) != nullptr)
+		{
+			logGlobal->debug(
+				"MoveHero packet from player %s silently blocked by pending query: %s",
+				player.toString(), query->toString());
+		}
+		else
+		{
+			complain(boost::str(boost::format(
+				"\r\n| Player \"%s\" has to answer queries before attempting any further actions.\r\n| Top Query: \"%s\"\r\n")
+				% boost::to_upper_copy<std::string>(player.toString())
+				% query->toString()
+			));
+		}
 		return true;
 	}
 

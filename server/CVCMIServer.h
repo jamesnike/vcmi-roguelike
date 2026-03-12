@@ -140,6 +140,7 @@ public:
 	// Campaigns
 	void setCampaignMap(CampaignScenarioID mapId);
 	void setCampaignBonus(int bonusId);
+	void setCampaignBonuses(const std::vector<int> & bonusIds);
 
 	PlayerConnectionID getIdOfFirstUnallocatedPlayer() const;
 

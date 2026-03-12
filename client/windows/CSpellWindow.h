@@ -104,6 +104,7 @@ class CSpellWindow : public CWindowObject, public IVideoHolder
 
 	std::map<SpellSchool, int> sitesPerTabAdv;
 	std::map<SpellSchool, int> sitesPerTabBattle;
+	std::map<SpellSchool, int> sitesPerTabAll;
 
 	const int MAX_CUSTOM_SPELL_SCHOOLS = 5;
 	const int MAX_CUSTOM_SPELL_SCHOOLS_BIG = 6;

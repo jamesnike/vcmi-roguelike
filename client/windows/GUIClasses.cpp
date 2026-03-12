@@ -53,6 +53,7 @@
 #include "../lib/mapObjects/CGMarket.h"
 #include "../lib/mapObjects/CGTownInstance.h"
 #include "../lib/mapObjects/ObjectTemplate.h"
+#include "../lib/CPlayerState.h"
 #include "../lib/gameState/CGameState.h"
 #include "../lib/gameState/SThievesGuildInfo.h"
 #include "../lib/gameState/TavernHeroesPool.h"
@@ -122,7 +123,14 @@ void CRecruitmentWindow::select(std::shared_ptr<CCreatureCard> card)
 
 	if(card)
 	{
-		si32 maxAmount = card->creature->maxAmount(GAME->interface()->cb->getResourceAmount());
+		const TResources unitCost = getRecruitCost(card->creature);
+
+		// Compute max affordable with discounted cost.
+		si32 maxAmount = std::numeric_limits<si32>::max();
+		for(GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
+			if(unitCost[r] > 0)
+				maxAmount = std::min(maxAmount, static_cast<si32>(GAME->interface()->cb->getResourceAmount(r) / unitCost[r]));
+		if(maxAmount == std::numeric_limits<si32>::max()) maxAmount = 0;
 
 		vstd::amin(maxAmount, card->amount);
 
@@ -133,11 +141,11 @@ void CRecruitmentWindow::select(std::shared_ptr<CCreatureCard> card)
 		else // if slider already at 0 - emulate call to sliderMoved()
 			sliderMoved(maxAmount);
 
-		costPerTroopValue->createItems(card->creature->getFullRecruitCost());
-		totalCostValue->createItems(card->creature->getFullRecruitCost());
+		costPerTroopValue->createItems(unitCost);
+		totalCostValue->createItems(unitCost);
 
-		costPerTroopValue->set(card->creature->getFullRecruitCost());
-		totalCostValue->set(card->creature->getFullRecruitCost() * maxAmount);
+		costPerTroopValue->set(unitCost);
+		totalCostValue->set(unitCost * maxAmount);
 
 		//Recruit %s
 		title->setText(boost::str(boost::format(LIBRARY->generaltexth->tcommands[21]) % card->creature->getNamePluralTranslated()));
@@ -305,6 +313,14 @@ void CRecruitmentWindow::availableCreaturesChanged()
 		sliderMoved(slider->getAmount());
 }
 
+TResources CRecruitmentWindow::getRecruitCost(const CCreature * c) const
+{
+	const auto * town = dynamic_cast<const CGTownInstance *>(dwelling);
+	if(town)
+		return town->getCreatureRecruitCost(c);
+	return c->getFullRecruitCost();
+}
+
 void CRecruitmentWindow::sliderMoved(int to)
 {
 	if(!selected)
@@ -314,7 +330,7 @@ void CRecruitmentWindow::sliderMoved(int to)
 	availableValue->setText(std::to_string(selected->amount - to));
 	toRecruitValue->setText(std::to_string(to));
 
-	totalCostValue->set(selected->creature->getFullRecruitCost() * to);
+	totalCostValue->set(getRecruitCost(selected->creature) * to);
 }
 
 CSplitWindow::CSplitWindow(const CCreature * creature, std::function<void(int, int)> callback_, int leftMin_, int rightMin_, int leftAmount_, int rightAmount_)
@@ -553,8 +569,11 @@ CTavernWindow::CTavernWindow(const CGObjectInstance * TavernObj, const std::func
 	h1 = std::make_shared<HeroPortrait>(selected, 0, 72, 299, h[0], [this]() { if(!recruit->isBlocked()) recruitb(); });
 	h2 = std::make_shared<HeroPortrait>(selected, 1, 162, 299, h[1], [this]() { if(!recruit->isBlocked()) recruitb(); });
 
+	const auto * ps = GAME->interface()->cb->getPlayerState(GAME->interface()->playerID);
+	const int hireCost = GameConstants::HERO_GOLD_COST * (1 << ps->heroHiresThisDay);
+
 	title = std::make_shared<CLabel>(197, 32, FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, LIBRARY->generaltexth->jktexts[37]);
-	cost = std::make_shared<CLabel>(320, 328, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, std::to_string(GameConstants::HERO_GOLD_COST));
+	cost = std::make_shared<CLabel>(320, 328, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, std::to_string(hireCost));
 	heroDescription = std::make_shared<CTextBox>("", Rect(30, 373, 233, 35), 0, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE);
 	heroesForHire = std::make_shared<CLabel>(145, 283, FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, LIBRARY->generaltexth->jktexts[38]);
 
@@ -569,7 +588,7 @@ CTavernWindow::CTavernWindow(const CGObjectInstance * TavernObj, const std::func
 	{
 		recruit->block(true);
 	}
-	else if(GAME->interface()->cb->getResourceAmount(EGameResID::GOLD) < GameConstants::HERO_GOLD_COST) //not enough gold
+	else if(GAME->interface()->cb->getResourceAmount(EGameResID::GOLD) < hireCost) //not enough gold
 	{
 		recruit->addHoverText(EButtonState::NORMAL, LIBRARY->generaltexth->tavernInfo[0]); //Cannot afford a Hero
 		recruit->block(true);
@@ -1792,6 +1811,11 @@ void CObjectListWindow::exitPressed()
 	close();//then destroy window
 	if(toCall)
 		toCall();
+}
+
+void CObjectListWindow::disableCancel()
+{
+	exit->disable(); // NO_ACTIONS: hides and strips all input handling including Escape shortcut
 }
 
 void CObjectListWindow::changeSelection(size_t which)

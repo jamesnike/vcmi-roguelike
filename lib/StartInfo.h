@@ -147,6 +147,7 @@ struct DLL_LINKAGE StartInfo : public Serializeable
 	std::shared_ptr<CMapGenOptions> mapGenOptions;
 
 	std::shared_ptr<CampaignState> campState;
+	bool campaignLobbyState = false;
 
 	PlayerSettings & getIthPlayersSettings(const PlayerColor & no);
 	const PlayerSettings & getIthPlayersSettings(const PlayerColor & no) const;
@@ -174,6 +175,10 @@ struct DLL_LINKAGE StartInfo : public Serializeable
 		h & mapname;
 		h & mapGenOptions;
 		h & campState;
+		if(h.hasFeature(Handler::Version::ROGUELIKE_CAMPAIGN_LOBBY_SAVE))
+			h & campaignLobbyState;
+		else
+			campaignLobbyState = false;
 	}
 
 	StartInfo()
@@ -207,6 +212,7 @@ struct DLL_LINKAGE LobbyState
 	// Before start both go into CCampaignState that is part of StartInfo
 	CampaignScenarioID campaignMap;
 	int campaignBonus;
+	std::vector<int> campaignBonuses;
 
 	LobbyState() : si(new StartInfo()), campaignMap(CampaignScenarioID::NONE), campaignBonus(-1) {}
 
@@ -218,6 +224,7 @@ struct DLL_LINKAGE LobbyState
 		h & hostClientId;
 		h & campaignMap;
 		h & campaignBonus;
+		h & campaignBonuses;
 	}
 };
 
@@ -253,7 +260,7 @@ public:
 	std::array<std::array<CStackBasicDescriptor, GameConstants::ARMY_SIZE>, 2> selectedArmy;
 
 	std::array<std::array<int, GameConstants::PRIMARY_SKILLS>, 2> primSkillLevel;
-	std::array<std::array<std::pair<SecondarySkill, MasteryLevel::Type>, 8>, 2> secSkillLevel;
+	std::array<std::array<std::pair<SecondarySkill, MasteryLevel::Type>, 12>, 2> secSkillLevel;
 
 	std::array<std::map<ArtifactPosition, ArtifactID>, 2> artifacts;
 	std::array<std::vector<SpellID>, 2> spells;

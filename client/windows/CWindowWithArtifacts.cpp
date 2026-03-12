@@ -35,6 +35,8 @@
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/networkPacks/ArtifactLocation.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
+#include "../../lib/campaign/CampaignState.h"
+#include "../../lib/StartInfo.h"
 
 CWindowWithArtifacts::CWindowWithArtifacts(const std::vector<CArtifactsOfHeroPtr> * artSets)
 {
@@ -273,6 +275,21 @@ void CWindowWithArtifacts::putPickedArtifact(const CGHeroInstance & curHero, con
 				GAME->interface()->showInfoDialog(LIBRARY->generaltexth->translate("core.genrltxt.152"));
 		}
 	}
+	else if(ArtifactUtils::isSlotEquipment(dstLoc.slot))
+	{
+		const auto * si = GAME->interface()->cb->getStartInfo();
+		if(si && si->campState && si->campState->currentScenario().has_value())
+		{
+			const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
+			if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
+			{
+				GAME->interface()->showInfoDialog("Artifacts are disabled this stage.");
+				return;
+			}
+		}
+		if(pickedArt->canBePutAt(&curHero, dstLoc.slot, true) && (!curHero.getArt(targetSlot) || curHero.tempOwner == GAME->interface()->playerID))
+			GAME->interface()->cb->swapArtifacts(srcLoc, dstLoc);
+	}
 	// Check if artifact transfer is possible
 	else if(pickedArt->canBePutAt(&curHero, dstLoc.slot, true) && (!curHero.getArt(targetSlot) || curHero.tempOwner == GAME->interface()->playerID))
 	{
@@ -317,5 +334,20 @@ void CWindowWithArtifacts::onClickPressedCommonArtifact(const CGHeroInstance & c
 		close();
 	}
 	if(dstLoc.slot != ArtifactPosition::PRE_FIRST)
+	{
+		if(ArtifactUtils::isSlotEquipment(dstLoc.slot))
+		{
+			const auto * si = GAME->interface()->cb->getStartInfo();
+			if(si && si->campState && si->campState->currentScenario().has_value())
+			{
+				const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
+				if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
+				{
+					GAME->interface()->showInfoDialog("Artifacts are disabled this stage.");
+					return;
+				}
+			}
+		}
 		GAME->interface()->cb->swapArtifacts(srcLoc, dstLoc);
+	}
 }

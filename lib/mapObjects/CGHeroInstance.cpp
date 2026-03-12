@@ -927,11 +927,8 @@ bool CGHeroInstance::canCastThisSpell(const spells::Spell * spell) const
 	else if(!cb->isAllowed(spell->getId()))
 	{
 		if(inSpellBook)
-		{
-			//hero has this spell in spellbook
-			//it is normal if set in map editor, but trace it to possible debug of magic guild
-			logGlobal->trace("Banned spell %s in spellbook.", spell->getNameTranslated());
-		}
+			return true;
+		return false;
 	}
 	return !getSourcesForSpell(spell->getId()).empty();
 }

@@ -35,6 +35,8 @@
 #include "media/CMusicHandler.h"
 #include "media/IVideoPlayer.h"
 #include "windows/GUIClasses.h"
+#include "windows/InfoWindows.h"
+#include "mainmenu/CMainMenu.h"
 
 #include "../lib/CConfigHandler.h"
 #include "../lib/campaign/CampaignState.h"
@@ -154,6 +156,186 @@ void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyRestartGame(LobbyRestartGame &
 
 	handler.restartGameplay();
 	handler.sendStartGame();
+}
+
+void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyCampaignAction(LobbyCampaignAction & pack)
+{
+	if(pack.action == LobbyCampaignAction::EAction::ABANDON_STAGE)
+	{
+		assert(handler.getState() == EClientState::GAMEPLAY);
+		// Clear the defeat-pending guard before restartGameplay() so that any
+		// remaining packets processed inside it are not silently dropped.
+		handler.roguelikeDefeatPending = false;
+		handler.restartGameplay();
+		handler.setState(EClientState::LOBBY_CAMPAIGN);
+
+		if(auto w = ENGINE->windows().topWindow<CLoadingScreen>())
+			ENGINE->windows().popWindow(w);
+
+		// Check for roguelike defeat (all lives spent) BEFORE creating any lobby/bonus
+		// windows. restartGameplay() does not re-enable the main menu (unlike endGameplay()),
+		// so we must do that here; otherwise the window stack is in an inconsistent state
+		// and the subsequent popWindows() inside CBonusSelection would crash.
+		if(handler.si->campState && handler.si->campState->roguelikeDefeated())
+		{
+			if(GAME->mainmenu())
+			{
+				GAME->mainmenu()->enable();
+				GAME->mainmenu()->playMusic();
+				GAME->mainmenu()->makeActiveInterface();
+			}
+			CInfoWindow::showInfoDialog(
+				"Your roguelike campaign is over!\nYou have no lives remaining.",
+				{});
+			return;
+		}
+
+		if(ENGINE->windows().findWindows<CLobbyScreen>().empty())
+		{
+			bool hideScreen = handler.si->campState && (!handler.si->campState->campaignSet.empty() || handler.si->campState->lastScenario());
+			ENGINE->windows().createAndPushWindow<CLobbyScreen>(handler.screenType, hideScreen);
+		}
+
+		if(auto lobby = ENGINE->windows().topWindow<CLobbyScreen>())
+		{
+		if(!lobby->bonusSel)
+		{
+			auto bonusSel = std::make_shared<CBonusSelection>();
+			lobby->bonusSel = bonusSel;
+			ENGINE->windows().pushWindow(bonusSel);
+			bonusSel->updateAfterStateChange();
+		}
+		else
+		{
+			lobby->bonusSel->updateAfterStateChange();
+		}
+		}
+	}
+
+	if(pack.action == LobbyCampaignAction::EAction::AUTO_ADVENTURE_INGAME)
+	{
+		if(pack.autoAdventureWon)
+		{
+			if(auto w = ENGINE->windows().topWindow<CLoadingScreen>())
+				ENGINE->windows().popWindow(w);
+		}
+		else
+		{
+			handler.roguelikeDefeatPending = false;
+			handler.restartGameplay();
+			handler.setState(EClientState::LOBBY_CAMPAIGN);
+
+			if(auto w = ENGINE->windows().topWindow<CLoadingScreen>())
+				ENGINE->windows().popWindow(w);
+
+			if(handler.si->campState && handler.si->campState->roguelikeDefeated())
+			{
+				if(GAME->mainmenu())
+				{
+					GAME->mainmenu()->enable();
+					GAME->mainmenu()->playMusic();
+					GAME->mainmenu()->makeActiveInterface();
+				}
+				CInfoWindow::showInfoDialog(
+					"Auto Adventure: Defeat!\nYour roguelike campaign is over!\nYou have no lives remaining.",
+					{});
+				return;
+			}
+
+			if(ENGINE->windows().findWindows<CLobbyScreen>().empty())
+			{
+				bool hideScreen = handler.si->campState && (!handler.si->campState->campaignSet.empty() || handler.si->campState->lastScenario());
+				ENGINE->windows().createAndPushWindow<CLobbyScreen>(handler.screenType, hideScreen);
+			}
+
+			if(auto lobby = ENGINE->windows().topWindow<CLobbyScreen>())
+			{
+				if(!lobby->bonusSel)
+				{
+					auto bonusSel = std::make_shared<CBonusSelection>();
+					lobby->bonusSel = bonusSel;
+					ENGINE->windows().pushWindow(bonusSel);
+					bonusSel->updateAfterStateChange();
+				}
+				else
+				{
+					lobby->bonusSel->updateAfterStateChange();
+				}
+			}
+
+			CInfoWindow::showInfoDialog(
+				"Auto Adventure: Defeat!\nLives remaining: " + std::to_string(pack.autoAdventureLivesLeft),
+				{});
+		}
+	}
+
+	if(pack.action == LobbyCampaignAction::EAction::AUTO_ADVENTURE)
+	{
+		// Fallback to manual: auto-adventure failed, let the player choose
+		if(!pack.autoAdventureWon && pack.autoAdventureFallbackToManual)
+		{
+			const int diff = handler.si ? std::clamp(static_cast<int>(handler.si->difficulty), 0, 4) : 2;
+			const int winChance = (handler.si && handler.si->campState)
+				? handler.si->campState->getAutoAdventureWinChance(diff) : 0;
+
+			std::string msg =
+				"Auto Adventure: failed! (win chance was " + std::to_string(winChance) + "%)\n\n"
+				"OK = Play this stage manually (no life spent)\n"
+				"Cancel = Abandon (1 life spent, restart stage)";
+
+			CInfoWindow::TButtonsInfo buttons;
+			buttons.emplace_back(AnimationPath::builtin("IOKAY.DEF"), CFunctionList<void()>());
+			buttons.emplace_back(AnimationPath::builtin("ICANCEL.DEF"), CFunctionList<void()>());
+			auto dialog = std::make_shared<CInfoWindow>(msg, PlayerColor(1), CInfoWindow::TCompsInfo(), buttons);
+			dialog->buttons[0]->addCallback([](){
+				GAME->server().sendStartGame(false, false);
+			});
+			dialog->buttons[1]->addCallback([](){
+				GAME->server().sendAutoAdventure({}, false, true);
+			});
+			ENGINE->windows().pushWindow(dialog);
+			return;
+		}
+
+		// Check for roguelike defeat after a lost auto-adventure
+		if(!pack.autoAdventureWon && pack.autoAdventureLivesLeft <= 0)
+		{
+			CInfoWindow::showInfoDialog(
+				"Your roguelike campaign is over!\nYou have no lives remaining.",
+				{});
+			return;
+		}
+
+		// Whether won or lost, the server has already updated the campaign state.
+		// Just refresh the bonus selection UI for the (possibly new) scenario.
+		if(auto lobby = ENGINE->windows().topWindow<CLobbyScreen>())
+		{
+			if(lobby->bonusSel)
+			{
+				lobby->bonusSel->updateAfterStateChange();
+			}
+		}
+
+		// Show result to the player
+		if(pack.autoAdventureWon)
+		{
+			// Check if campaign is finished
+			if(handler.si->campState && handler.si->campState->isCampaignFinished())
+			{
+				CInfoWindow::showInfoDialog("Auto Adventure: Victory!\nThe campaign is complete!", {});
+			}
+			else
+			{
+				CInfoWindow::showInfoDialog("Auto Adventure: Victory!\nAdvancing to the next stage.", {});
+			}
+		}
+		else
+		{
+			CInfoWindow::showInfoDialog(
+				"Auto Adventure: Defeat!\nYou lost this attempt. Lives remaining: " + std::to_string(pack.autoAdventureLivesLeft),
+				{});
+		}
+	}
 }
 
 void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyPrepareStartGame(LobbyPrepareStartGame & pack)

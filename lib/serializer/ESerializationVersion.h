@@ -62,9 +62,44 @@ enum class ESerializationVersion : int32_t
 	DISABLE_TACTICS, // disable tactics
 	REWARDABLE_EXTENSIONS_2, // movement points limiter for rewardables
 	BONUS_TRIGGER, // bonus that allows triggered effects in combat
+	CAMPAIGN_HERO_CAP, // per-campaign hero cap override for roguelike campaigns
+	ROGUELIKE_START_SCREEN, // roguelike start screen: difficulty/faction/hero chosen before lobby
+	ROGUELIKE_CONTENT_SEEDS, // per-stage content seed separate from template seed, enables retry with same layout but fresh map
+	ROGUELIKE_SKILL_LEVELUP_FLAG, // CampaignBonusSecondarySkill::isLevelUp distinguishes upgrade vs. new-skill bonus
+	ROGUELIKE_FIXED_HERO_ARMY, // CampaignState::roguelikeFixedArmy locks hero native army counts across stages
+	ROGUELIKE_LIVES_SYSTEM, // CampaignState::roguelikeLives tracks remaining lives in roguelike campaigns
+	ROGUELIKE_MORALE_LUCK,  // CampaignBonusMorale / CampaignBonusLuck added to variant (indices 15/16)
+	ROGUELIKE_DUAL_SPELL,   // CampaignBonusSpell::spell2 optional second spell in a single bonus card
+	ROGUELIKE_DOMINANCE_VICTORY, // CampaignState::quickDominanceVictory flag for the quick-dominance win condition
+	ROGUELIKE_CREATURE_GROWTH,   // CampaignBonusCreatureGrowth added to variant (index 17)
+	ROGUELIKE_INCOME_PERCENT,    // CampaignBonusIncomePercent added to variant (index 18); INCOME_GOLD/WOODORE/RARE bonus types
+	ROGUELIKE_CITY_HALL_LIMIT,   // CampaignState::roguelikeStartingTownObjectID; City Hall/Capitol forbidden in non-starting towns
+	ROGUELIKE_TOWN_CREATURES,    // CampaignBonusTownCreatures added to variant (index 21); TOWN_CREATURES bonus type
+	ROGUELIKE_INCOME_DECIPCT,    // Income percent fields now stored as deci-percent (15 = 1.5%); divide by 1000 instead of 100
+	ROGUELIKE_EXTRA_HERO_BONUSES, // EXTRA_HERO_FIXED_CHOICE, EXTRA_HERO_PRIMARY_SKILL, EXTRA_HERO_SECONDARY_SKILL
+	ROGUELIKE_AI_INTEL_BONUSES,  // REVEAL_AI_RANGE, REVEAL_AI_STATS added to variant (indices 27/28)
+	ROGUELIKE_MOVEMENT_CAP,     // CampaignBonusMovementCap added to variant (index 29); MOVEMENT_CAP bonus type
+	ROGUELIKE_AUTO_ADVENTURE_ADJUST, // CampaignState::autoAdventureWinAdjust per-difficulty dynamic win-rate offsets
+	ROGUELIKE_EXTRA_HERO_SPELL, // CampaignBonusExtraHeroSpell added to variant (index 27); EXTRA_HERO_SPELL bonus type
+	ROGUELIKE_STAGE_RULES, // per-stage random rules (player debuffs / AI buffs) from stage 10 onward
+	ROGUELIKE_BOSS_STAGE, // CampaignState::roguelikeBossType field for final boss stage
+	ROGUELIKE_EXTRA_HERO_MOVEMENT, // CampaignBonusExtraHeroMovement added to variant (index 31); extra hero inherits main hero movement bonuses
+	ROGUELIKE_CREATURE_STAT_BUFFS, // CampaignBonusCreatureDefBuff (index 32) + CampaignBonusCreatureAtkBuff (index 33)
+	ROGUELIKE_AUTO_ADVENTURE_CHECKBOX, // CampaignState::autoAdventureCheckbox — auto-adventure as a toggle instead of a button
+	ROGUELIKE_EXTRA_HERO_BUILD_BONUSES, // EXTRA_HERO_EXTRA_BUILD (index 34) + EXTRA_HERO_RECRUIT_DISCOUNT (index 35)
+	ROGUELIKE_AFFINITY_WEIGHTS, // per-category affinity weights for self-reinforcing bonus sub-option probabilities
+	ROGUELIKE_DOUBLING_BONUSES, // 7 new doubling bonus types (indices 36–42): DOUBLE_PRIMARY_SKILL through DOUBLE_INCOME
+	ROGUELIKE_RETREAT_RECOVERY, // CampaignBonusRetreatRecovery (index 43); hero recovers 50% move/mana on same-day re-hire after surrender/escape
+	HERO_FATIGUE_AND_HIRE_COST, // PlayerState::heroHiresThisDay for escalating recruitment costs; hero battle fatigue via ONE_DAY bonuses
+	ROGUELIKE_EXTRA_REWARD_GROUPS, // CampaignBonusExtraRewardGroups (index 44); stage after next gets extra opening reward groups
+	ROGUELIKE_BUILTIN_RULES, // CampaignState::builtInRule + builtInRuleCandidates; campaign-wide global rules
+	ROGUELIKE_CAMPAIGN_LOBBY_SAVE, // StartInfo::campaignLobbyState flag for saving/loading campaign lobby (bonus selection) state
+	ROGUELIKE_EXTRA_REWARD_DELAY, // CampaignBonusExtraRewardGroups::delayStages — bonus applies N+2 stages later instead of N+1
+	ROGUELIKE_EXTRA_HERO_TYPE, // CGameState::roguelikeExtraHeroType serialized for save/load creature-rule enforcement
+	ROGUELIKE_MONDAY_GOLD_RESERVE, // CampaignBonusMondayGoldReserve (index 47); +X% current gold on Monday, capped by town count
 
 	RELEASE_170 = HOTA_MAP_STACK_COUNT,
-	CURRENT = BONUS_TRIGGER,
+	CURRENT = ROGUELIKE_MONDAY_GOLD_RESERVE,
 };
 
 static_assert(ESerializationVersion::MINIMAL <= ESerializationVersion::CURRENT, "Invalid serialization version definition!");

@@ -242,6 +242,11 @@ bool MapRendererBaseContext::showSpellRange(const int3 & position) const
 	return false;
 }
 
+bool MapRendererBaseContext::showEnemyReachable(const int3 & position) const
+{
+	return false;
+}
+
 MapRendererAdventureContext::MapRendererAdventureContext(const MapRendererContextState & viewState)
 	: MapRendererBaseContext(viewState)
 {
@@ -387,6 +392,15 @@ bool MapRendererAdventureContext::showSpellRange(const int3 & position) const
 
 	const auto * spellEffect = spell.toSpell()->getAdventureMechanics().getEffectAs<AdventureSpellRangedEffect>(hero);
 	return !spellEffect->isTargetInRange(GAME->interface()->cb.get(), hero, position);
+}
+
+bool MapRendererAdventureContext::showEnemyReachable(const int3 & position) const
+{
+	const auto * info = GAME->interface()->localState->getEnemyReachability();
+	if(!info)
+		return false;
+	const auto * node = info->getPathInfo(position);
+	return node && node->reachable() && node->turns == 0;
 }
 
 MapRendererAdventureTransitionContext::MapRendererAdventureTransitionContext(const MapRendererContextState & viewState)

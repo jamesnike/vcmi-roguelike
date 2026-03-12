@@ -1,0 +1,147 @@
+{
+	// Roguelike-campaign-specific overrides for NK2AI (Nullkiller2).
+	// These settings apply only when playing the Roguelike 20 campaign.
+	//
+	// Key differences from the standard nk2ai-settings.json:
+	//   maxRoamingHeroes = 4 across all difficulties.
+	//   safeAttackRatio  = 0.9  — AI attacks even when slightly weaker than the enemy.
+	//   safeAttackRatioVsAI = 1.1 — AI is more cautious when fighting other AI players.
+	//   maxArmyLossTarget = 0.7 — AI accepts up to 70% army loss to win a fight.
+	//   maxArmyLossTargetVsAI = 0.55 — AI is less willing to trade armies with other AI players.
+	//   retreatThresholdRelative / Absolute are set very low so the AI rarely flees.
+	//   heroKillTurnLimit = 2  — AI will pursue enemy heroes up to 2 turns away,
+	//                            increasing AI-vs-AI (and AI-vs-player) combat frequency.
+	// The AI will therefore play aggressively: it commits to nearly every fight it
+	// does not expect to lose outright, which creates a challenging experience without
+	// requiring it to cheat with starting-resource advantages.
+
+	"pawn" : {
+		"maxRoamingHeroes" : 4,
+		"maxRoamingHeroesPerTown" : 0,
+		"maxPass" : 5,
+		"maxPriorityPass" : 2,
+		"mainHeroTurnDistanceLimit" : 20,
+		"scoutHeroTurnDistanceLimit" : 15,
+		"threatTurnDistanceLimit" : 1,
+		"heroKillTurnLimit" : 2,
+		"maxGoldPressure" : 0.3,
+		"updateHitmapOnTileReveal" : true,
+		"useTroopsFromGarrisons" : true,
+		"useOneWayMonoliths" : false,
+		"openMap": false,
+		"allowObjectGraph": false,
+		"pathfinderBucketsCount" : 1,
+		"pathfinderBucketSize" : 8,
+		"retreatThresholdRelative" : 0.15,
+		"retreatThresholdAbsolute" : 2000,
+		"safeAttackRatio" : 0.9,
+		"safeAttackRatioVsAI" : 1.1,
+		"maxArmyLossTarget" : 0.70,
+		"maxArmyLossTargetVsAI" : 0.55,
+		"useFuzzy" : false
+	},
+
+	"knight" : {
+		"maxRoamingHeroes" : 4,
+		"maxRoamingHeroesPerTown" : 0,
+		"maxPass" : 10,
+		"maxPriorityPass" : 5,
+		"mainHeroTurnDistanceLimit" : 20,
+		"scoutHeroTurnDistanceLimit" : 15,
+		"threatTurnDistanceLimit" : 3,
+		"heroKillTurnLimit" : 2,
+		"maxGoldPressure" : 0.3,
+		"updateHitmapOnTileReveal" : true,
+		"useTroopsFromGarrisons" : true,
+		"useOneWayMonoliths" : false,
+		"openMap": false,
+		"allowObjectGraph": false,
+		"pathfinderBucketsCount" : 1,
+		"pathfinderBucketSize" : 16,
+		"retreatThresholdRelative" : 0.15,
+		"retreatThresholdAbsolute" : 2000,
+		"safeAttackRatio" : 0.9,
+		"safeAttackRatioVsAI" : 1.1,
+		"maxArmyLossTarget" : 0.70,
+		"maxArmyLossTargetVsAI" : 0.55,
+		"useFuzzy" : false
+	},
+
+	"rook" : {
+		"maxRoamingHeroes" : 4,
+		"maxRoamingHeroesPerTown" : 0,
+		"maxPass" : 40,
+		"maxPriorityPass" : 40,
+		"mainHeroTurnDistanceLimit" : 20,
+		"scoutHeroTurnDistanceLimit" : 15,
+		"threatTurnDistanceLimit" : 5,
+		"heroKillTurnLimit" : 2,
+		"maxGoldPressure" : 0.3,
+		"updateHitmapOnTileReveal" : true,
+		"useTroopsFromGarrisons" : true,
+		"useOneWayMonoliths" : false,
+		"openMap": false,
+		"allowObjectGraph": false,
+		"pathfinderBucketsCount" : 1,
+		"pathfinderBucketSize" : 32,
+		"retreatThresholdRelative" : 0.15,
+		"retreatThresholdAbsolute" : 2000,
+		"safeAttackRatio" : 0.9,
+		"safeAttackRatioVsAI" : 1.1,
+		"maxArmyLossTarget" : 0.70,
+		"maxArmyLossTargetVsAI" : 0.55,
+		"useFuzzy" : false
+	},
+
+	"queen" : {
+		"maxRoamingHeroes" : 4,
+		"maxRoamingHeroesPerTown" : 0,
+		"maxPass" : 40,
+		"maxPriorityPass" : 40,
+		"mainHeroTurnDistanceLimit" : 20,
+		"scoutHeroTurnDistanceLimit" : 15,
+		"threatTurnDistanceLimit" : 5,
+		"heroKillTurnLimit" : 2,
+		"maxGoldPressure" : 0.3,
+		"updateHitmapOnTileReveal" : true,
+		"useTroopsFromGarrisons" : true,
+		"useOneWayMonoliths" : false,
+		"openMap": false,
+		"allowObjectGraph": false,
+		"pathfinderBucketsCount" : 1,
+		"pathfinderBucketSize" : 32,
+		"retreatThresholdRelative" : 0.15,
+		"retreatThresholdAbsolute" : 2000,
+		"safeAttackRatio" : 0.9,
+		"safeAttackRatioVsAI" : 1.1,
+		"maxArmyLossTarget" : 0.70,
+		"maxArmyLossTargetVsAI" : 0.55,
+		"useFuzzy" : false
+	},
+
+	"king" : {
+		"maxRoamingHeroes" : 4,
+		"maxRoamingHeroesPerTown" : 0,
+		"maxPass" : 40,
+		"maxPriorityPass" : 40,
+		"mainHeroTurnDistanceLimit" : 20,
+		"scoutHeroTurnDistanceLimit" : 15,
+		"threatTurnDistanceLimit" : 5,
+		"heroKillTurnLimit" : 2,
+		"maxGoldPressure" : 0.3,
+		"updateHitmapOnTileReveal" : true,
+		"useTroopsFromGarrisons" : true,
+		"useOneWayMonoliths" : false,
+		"openMap": false,
+		"allowObjectGraph": false,
+		"pathfinderBucketsCount" : 1,
+		"pathfinderBucketSize" : 32,
+		"retreatThresholdRelative" : 0.12,
+		"retreatThresholdAbsolute" : 1500,
+		"safeAttackRatio" : 0.85,
+		"safeAttackRatioVsAI" : 1.05,
+		"maxArmyLossTarget" : 0.75,
+		"maxArmyLossTargetVsAI" : 0.55,
+		"useFuzzy" : false
+	}
+}

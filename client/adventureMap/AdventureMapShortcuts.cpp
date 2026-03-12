@@ -33,6 +33,7 @@
 
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/CPlayerState.h"
+#include "../../lib/campaign/CampaignState.h"
 #include "../../lib/callback/CCallback.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
@@ -95,12 +96,12 @@ std::vector<AdventureMapShortcutState> AdventureMapShortcuts::getShortcuts()
 		{ EShortcut::ADVENTURE_VIEW_SCENARIO,    optionInMapView(),      [this]() { this->showScenarioInfo(); } },
 		{ EShortcut::ADVENTURE_QUIT_GAME,        optionInMapView(),      [this]() { this->quitGame(); } },
 		{ EShortcut::ADVENTURE_TO_MAIN_MENU,     optionInMapView(),      [this]() { this->toMainMenu(); } },
-		{ EShortcut::ADVENTURE_SAVE_GAME,        optionInMapView(),      [this]() { this->saveGame(); } },
+		{ EShortcut::ADVENTURE_SAVE_GAME,        optionManualSaveAllowed(),      [this]() { this->saveGame(); } },
 		{ EShortcut::ADVENTURE_NEW_GAME,         optionInMapView(),      [this]() { this->newGame(); } },
 		{ EShortcut::ADVENTURE_LOAD_GAME,        optionInMapView(),      [this]() { this->loadGame(); } },
-		{ EShortcut::ADVENTURE_QUICK_SAVE,       optionIsLocal(),        [this]() { this->quickSaveGame(); } },
-		{ EShortcut::ADVENTURE_QUICK_LOAD,       optionQuickSaveLoad(),  [this]() { this->quickLoadGame(); } },
-		{ EShortcut::ADVENTURE_RESTART_GAME,     optionInMapView(),      [this]() { this->restartGame(); } },
+		{ EShortcut::ADVENTURE_QUICK_SAVE,       optionIsLocal() && optionManualSaveAllowed(),        [this]() { this->quickSaveGame(); } },
+		{ EShortcut::ADVENTURE_QUICK_LOAD,       optionQuickSaveLoad() && optionManualSaveAllowed(),  [this]() { this->quickLoadGame(); } },
+		{ EShortcut::ADVENTURE_RESTART_GAME,     optionRestartAllowed(), [this]() { this->restartGame(); } },
 		{ EShortcut::ADVENTURE_DIG_GRAIL,        optionHeroDig(),        [this]() { this->digGrail(); } },
 		{ EShortcut::ADVENTURE_VIEW_PUZZLE,      optionSidePanelActive(),[this]() { this->viewPuzzleMap(); } },
 		{ EShortcut::ADVENTURE_VISIT_OBJECT,     optionCanVisitObject(), [this]() { this->visitObject(); } },
@@ -739,4 +740,28 @@ bool AdventureMapShortcuts::optionIsLocal()
 bool AdventureMapShortcuts::optionQuickSaveLoad()
 {
 	return optionIsLocal() && GAME->interface()->hasQuickSave;
+}
+
+bool AdventureMapShortcuts::optionManualSaveAllowed()
+{
+	if(!optionInMapView())
+		return false;
+
+	const auto * startInfo = GAME->interface()->cb->getStartInfo();
+	if(startInfo && startInfo->campState && startInfo->campState->isRoguelikeCampaign())
+		return false;
+
+	return true;
+}
+
+bool AdventureMapShortcuts::optionRestartAllowed()
+{
+	if(!optionInMapView())
+		return false;
+
+	const auto * startInfo = GAME->interface()->cb->getStartInfo();
+	if(startInfo && startInfo->campState && startInfo->campState->isRoguelikeCampaign())
+		return false;
+
+	return true;
 }

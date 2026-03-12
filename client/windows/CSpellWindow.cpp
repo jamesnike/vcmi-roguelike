@@ -327,15 +327,21 @@ void CSpellWindow::processSpells()
 	SpellbookSpellSorter spellsorter;
 	std::sort(mySpells.begin(), mySpells.end(), spellsorter);
 
+	sitesPerTabAdv.clear();
+	sitesPerTabBattle.clear();
+	sitesPerTabAll.clear();
+
 	for(const auto spell : mySpells)
 	{
 		auto& sitesPerOurTab = spell->isCombat() ? sitesPerTabBattle : sitesPerTabAdv;
 
 		++sitesPerOurTab[SpellSchool::ANY];
+		++sitesPerTabAll[SpellSchool::ANY];
 
-		spell->forEachSchool([&sitesPerOurTab](const SpellSchool & school, bool & stop)
+		spell->forEachSchool([&sitesPerOurTab, this](const SpellSchool & school, bool & stop)
 		{
 			++sitesPerOurTab[school];
+			++sitesPerTabAll[school];
 		});
 	}
 	if(sitesPerTabAdv[SpellSchool::ANY] % spellsPerPage == 0)
@@ -373,8 +379,28 @@ void CSpellWindow::processSpells()
 		{
 			if((sitesPerTabBattle[v] - (spellsPerPage - 2)) % spellsPerPage == 0)
 				sitesPerTabBattle[v] = (sitesPerTabBattle[v] - (spellsPerPage - 2)) / spellsPerPage + 1;
+		else
+			sitesPerTabBattle[v] = (sitesPerTabBattle[v] - (spellsPerPage - 2)) / spellsPerPage + 2;
+		}
+	}
+
+	if(sitesPerTabAll[SpellSchool::ANY] % spellsPerPage == 0)
+		sitesPerTabAll[SpellSchool::ANY]/=spellsPerPage;
+	else
+		sitesPerTabAll[SpellSchool::ANY] = sitesPerTabAll[SpellSchool::ANY]/spellsPerPage + 1;
+
+	for(const auto v : LIBRARY->spellSchoolHandler->getAllObjects())
+	{
+		if(v == SpellSchool::ANY)
+			continue;
+		if(sitesPerTabAll[v] <= spellsPerPage - 2)
+			sitesPerTabAll[v] = 1;
+		else
+		{
+			if((sitesPerTabAll[v] - (spellsPerPage - 2)) % spellsPerPage == 0)
+				sitesPerTabAll[v] = (sitesPerTabAll[v] - (spellsPerPage - 2)) / spellsPerPage + 1;
 			else
-				sitesPerTabBattle[v] = (sitesPerTabBattle[v] - (spellsPerPage - 2)) / spellsPerPage + 2;
+				sitesPerTabAll[v] = (sitesPerTabAll[v] - (spellsPerPage - 2)) / spellsPerPage + 2;
 		}
 	}
 }
@@ -478,11 +504,14 @@ void CSpellWindow::show(Canvas & to)
 
 void CSpellWindow::computeSpellsPerArea()
 {
+	const bool inBattle = myInt->battleInt != nullptr;
+
 	std::vector<const CSpell *> spellsCurSite;
 	spellsCurSite.reserve(mySpells.size());
 	for(const CSpell * spell : mySpells)
 	{
-		if(spell->isCombat() ^ !battleSpellsOnly
+		bool matchesCombatFilter = !inBattle || (spell->isCombat() == battleSpellsOnly);
+		if(matchesCombatFilter
 		   && ((selectedTab == SpellSchool::ANY) || spell->schools.count(selectedTab))
 			)
 		{
@@ -658,6 +687,9 @@ void CSpellWindow::keyPressed(EShortcut key)
 
 int CSpellWindow::pagesWithinCurrentTab()
 {
+	const bool inBattle = myInt->battleInt != nullptr;
+	if(!inBattle)
+		return sitesPerTabAll[selectedTab];
 	return battleSpellsOnly ? sitesPerTabBattle[selectedTab] : sitesPerTabAdv[selectedTab];
 }
 

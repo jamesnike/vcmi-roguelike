@@ -13,6 +13,7 @@
 #include "../../lib/network/NetworkDiscovery.h"
 #include "CCampaignScreen.h"
 #include "CHighScoreScreen.h"
+#include "CRoguelikeStartScreen.h"
 #include "CreditsScreen.h"
 
 #include "../lobby/CBonusSelection.h"
@@ -219,6 +220,13 @@ static std::function<void()> genCommand(CMenuScreen * menu, std::vector<std::str
 	return std::function<void()>();
 }
 
+static bool campaignExistsOrVirtual(const std::string & filename)
+{
+	if(boost::istarts_with(filename, "virtual:"))
+		return true;
+	return CResourceHandler::get()->existsResource(ResourcePath(filename, EResType::CAMPAIGN));
+}
+
 std::shared_ptr<CButton> CMenuEntry::createButton(CMenuScreen * parent, const JsonNode & button)
 {
 	std::function<void()> command = genCommand(parent, parent->menuNameToEntry, button["command"].String());
@@ -278,7 +286,7 @@ CMenuEntry::CMenuEntry(CMenuScreen * parent, const JsonNode & config)
 			{
 				std::string filename = item["file"].String();
 
-				if (CResourceHandler::get()->existsResource(ResourcePath(filename, EResType::CAMPAIGN)))
+				if (campaignExistsOrVirtual(filename))
 				{
 					fileExists = true;
 					break; 
@@ -416,6 +424,20 @@ void CMainMenu::openCampaignLobby(const std::string & campaignFileName, std::str
 
 void CMainMenu::openCampaignLobby(std::shared_ptr<CampaignState> campaign)
 {
+	// Roguelike campaigns use a dedicated start screen for difficulty/faction/hero selection.
+	fprintf(stderr, "[TRACE] openCampaignLobby: isRoguelike=%d isDraftLocked=%d\n",
+		(int)campaign->isRoguelikeCampaign(), (int)campaign->isDraftLocked());
+	fflush(stderr);
+	if(campaign->isRoguelikeCampaign() && !campaign->isDraftLocked())
+	{
+		fprintf(stderr, "[TRACE] --> Creating CRoguelikeStartScreen\n");
+		fflush(stderr);
+		ENGINE->windows().createAndPushWindow<CRoguelikeStartScreen>(campaign);
+		return;
+	}
+
+	fprintf(stderr, "[TRACE] --> Going to normal CBonusSelection\n");
+	fflush(stderr);
 	GAME->server().resetStateForLobby(EStartMode::CAMPAIGN, ESelectionScreen::campaignList, EServerMode::LOCAL, {});
 	GAME->server().campaignStateToSend = campaign;
 	ENGINE->windows().createAndPushWindow<CSimpleJoinScreen>();

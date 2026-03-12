@@ -49,7 +49,7 @@ TavernSlotRole TavernHeroesPool::getSlotRole(HeroTypeID hero) const
 	return TavernSlotRole::NONE;
 }
 
-void TavernHeroesPool::setHeroForPlayer(PlayerColor player, TavernHeroSlot slot, HeroTypeID hero, CSimpleArmy & army, TavernSlotRole role, bool replenishPoints)
+void TavernHeroesPool::setHeroForPlayer(PlayerColor player, TavernHeroSlot slot, HeroTypeID hero, CSimpleArmy & army, TavernSlotRole role, bool replenishPoints, int32_t partialReplenishPercent)
 {
 	vstd::erase_if(currentTavern, [&](const TavernSlot & entry){
 		return entry.player == player && entry.slot == slot;
@@ -68,6 +68,13 @@ void TavernHeroesPool::setHeroForPlayer(PlayerColor player, TavernHeroSlot slot,
 	{
 		h->setMovementPoints(h->movementPointsLimit(true));
 		h->mana = h->manaLimit();
+	}
+	else if (partialReplenishPercent > 0)
+	{
+		int moveTarget = h->movementPointsLimit(true) * partialReplenishPercent / 100;
+		int manaTarget = h->manaLimit() * partialReplenishPercent / 100;
+		h->setMovementPoints(std::max(h->movementPointsRemaining(), moveTarget));
+		h->mana = std::max(h->mana, manaTarget);
 	}
 
 	TavernSlot newSlot;

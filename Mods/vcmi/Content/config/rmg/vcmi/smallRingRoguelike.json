@@ -1,0 +1,100 @@
+{
+	"Small Ring (Rich, High Guard, Small U Pocket)" :
+	{
+		"name" : "Small Ring (Rich, High Guard, Small U Pocket)",
+		"description" : "S+U, same as No-U but adds one small underground treasure/junction pocket with NO towns.",
+		"minSize" : "s+u",
+		"maxSize" : "s+u",
+		"players" : "2-4",
+		"humans" : "1-1",
+		"allowedWaterContent" : ["none"],
+
+		"zones" :
+		{
+			"1" :
+			{
+				"type" : "playerStart",
+				"forcedLevel" : "surface",
+				"size" : 11,
+				"owner" : 1,
+				"monsters" : "normal",
+				"playerTowns" : { "castles" : 1 },
+				"neutralTowns" : { "towns" : 0 },
+				"matchTerrainToTown" : true,
+				"mines" : { "wood" : 1, "ore" : 1, "gold" : 1, "mercury" : 1, "sulfur" : 1, "crystal" : 1, "gems" : 1 },
+				"treasure" :
+				[
+					{ "min" : 9000,  "max" : 14000, "density" : 1 },
+					{ "min" : 3500,  "max" : 7000,  "density" : 6 },
+					{ "min" : 800,   "max" : 3000,  "density" : 10 }
+				]
+			},
+			"2" :
+			{
+				"type" : "playerStart",
+				"forcedLevel" : "surface",
+				"size" : 11,
+				"owner" : 2,
+				"monsters" : "normal",
+				"playerTowns" : { "castles" : 1 },
+				"neutralTowns" : { "towns" : 0 },
+				"matchTerrainToTown" : true,
+				"minesLikeZone" : 1,
+				"treasureLikeZone" : 1
+			},
+			"3" :
+			{
+				"type" : "playerStart",
+				"forcedLevel" : "surface",
+				"size" : 11,
+				"owner" : 3,
+				"monsters" : "normal",
+				"playerTowns" : { "castles" : 1 },
+				"neutralTowns" : { "towns" : 0 },
+				"matchTerrainToTown" : true,
+				"minesLikeZone" : 1,
+				"treasureLikeZone" : 1
+			},
+			"4" :
+			{
+				"type" : "playerStart",
+				"forcedLevel" : "surface",
+				"size" : 11,
+				"owner" : 4,
+				"monsters" : "normal",
+				"playerTowns" : { "castles" : 1 },
+				"neutralTowns" : { "towns" : 0 },
+				"matchTerrainToTown" : true,
+				"minesLikeZone" : 1,
+				"treasureLikeZone" : 1
+			},
+			"5" :
+			{
+				"type" : "junction",
+				"forcedLevel" : "underground",
+				"size" : 2,
+				"monsters" : "strong",
+				"neutralTowns" : { "towns" : 0 },
+				"treasure" :
+				[
+					{ "min" : 6000, "max" : 11000, "density" : 2 },
+					{ "min" : 1500, "max" : 4000,  "density" : 6 }
+				]
+			}
+		},
+
+		"connections" :
+		[
+			{ "a" : "1", "b" : "2", "guard" : 3200 },
+			{ "a" : "2", "b" : "3", "guard" : 3200 },
+			{ "a" : "3", "b" : "4", "guard" : 3200 },
+			{ "a" : "4", "b" : "1", "guard" : 3200 },
+
+			{ "a" : "1", "b" : "3", "guard" : 4200 },
+			{ "a" : "2", "b" : "4", "guard" : 4200 },
+
+			{ "a" : "5", "b" : "1", "guard" : 3800, "type" : "forcePortal" },
+			{ "a" : "5", "b" : "3", "guard" : 3800, "type" : "forcePortal" }
+		]
+	}
+}

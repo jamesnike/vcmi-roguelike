@@ -27,7 +27,7 @@ namespace GameConstants
 	constexpr int SPELL_SCHOOL_LEVELS = 4;
 	constexpr int CRE_LEVELS = 10; // number of creature experience levels
 
-	constexpr int HERO_GOLD_COST = 2500;
+	constexpr int HERO_GOLD_COST = 1500;
 	constexpr int SPELLBOOK_GOLD_COST = 500;
 	constexpr int BATTLE_SHOOTING_PENALTY_DISTANCE = 10; //if the distance is > than this, then shooting stack has distance penalty
 	constexpr int BATTLE_SHOOTING_RANGE_DISTANCE = std::numeric_limits<uint8_t>::max(); // used when shooting stack has no shooting range limit
