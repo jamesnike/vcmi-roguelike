@@ -70,6 +70,7 @@
 #include "../../lib/entities/ResourceTypeHandler.h"
 #include "../widgets/Slider.h"
 #include "../../lib/spells/CSpellHandler.h"
+#include "../../lib/CRandomGenerator.h"
 #include "../../lib/filesystem/Filesystem.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapping/CMapHeader.h"
@@ -77,6 +78,231 @@
 #include "../../lib/mapping/CMapService.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
 #include "mapping/MapFormatSettings.h"
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Refresh reroll: conflict detection for pre-generated bonus groups
+// ─────────────────────────────────────────────────────────────────────────────
+
+static const std::set<CampaignBonusType> ONCE_PER_CAMPAIGN_TYPES = {
+	CampaignBonusType::MORALE,
+	CampaignBonusType::LUCK,
+	CampaignBonusType::EXTRA_HERO,
+	CampaignBonusType::MOVEMENT_CAP,
+	CampaignBonusType::RETREAT_RECOVERY,
+	CampaignBonusType::REVEAL_AI_RANGE,
+	CampaignBonusType::REVEAL_AI_STATS,
+	CampaignBonusType::DOUBLE_HERO_EXP,
+	CampaignBonusType::EXTRA_HERO_EXP,
+	CampaignBonusType::EXTRA_HERO_BUILD,
+	CampaignBonusType::EXTRA_HERO_FIXED_CHOICE,
+	CampaignBonusType::EXTRA_HERO_PRIMARY_SKILL,
+	CampaignBonusType::EXTRA_HERO_SECONDARY_SKILL,
+	CampaignBonusType::EXTRA_HERO_SPELL,
+	CampaignBonusType::EXTRA_HERO_MOVEMENT,
+};
+
+static bool hasConflictWithSelections(
+	const CampaignBonus & bonus,
+	const std::vector<CampaignBonus> & selectedList,
+	const std::vector<CampaignBonus> & persistentBonuses)
+{
+	const auto type = bonus.getType();
+
+	if(ONCE_PER_CAMPAIGN_TYPES.count(type))
+	{
+		for(const auto & sel : selectedList)
+			if(sel.getType() == type)
+				return true;
+		for(const auto & pb : persistentBonuses)
+			if(pb.getType() == type)
+				return true;
+	}
+
+	if(type == CampaignBonusType::ARTIFACT)
+	{
+		const auto & v = bonus.getValue<CampaignBonusArtifact>();
+		for(const auto & sel : selectedList)
+			if(sel.getType() == CampaignBonusType::ARTIFACT && sel.getValue<CampaignBonusArtifact>().artifact == v.artifact)
+				return true;
+		for(const auto & pb : persistentBonuses)
+			if(pb.getType() == CampaignBonusType::ARTIFACT && pb.getValue<CampaignBonusArtifact>().artifact == v.artifact)
+				return true;
+	}
+
+	if(type == CampaignBonusType::CREATURE_UPGRADE)
+	{
+		const auto & v = bonus.getValue<CampaignBonusCreatureUpgrade>();
+		for(const auto & sel : selectedList)
+			if(sel.getType() == CampaignBonusType::CREATURE_UPGRADE && sel.getValue<CampaignBonusCreatureUpgrade>().fromCreature == v.fromCreature)
+				return true;
+		for(const auto & pb : persistentBonuses)
+			if(pb.getType() == CampaignBonusType::CREATURE_UPGRADE && pb.getValue<CampaignBonusCreatureUpgrade>().fromCreature == v.fromCreature)
+				return true;
+	}
+
+	return false;
+}
+
+static bool groupHasConflict(
+	const std::vector<CampaignBonus> & allBonuses,
+	size_t groupStartIdx,
+	size_t optionsPerGroup,
+	const std::vector<CampaignBonus> & selectedList,
+	const std::vector<CampaignBonus> & persistentBonuses)
+{
+	const size_t end = std::min(groupStartIdx + optionsPerGroup, allBonuses.size());
+	for(size_t i = groupStartIdx; i < end; ++i)
+		if(hasConflictWithSelections(allBonuses[i], selectedList, persistentBonuses))
+			return true;
+	return false;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Refresh reroll: resource bank computation
+// ─────────────────────────────────────────────────────────────────────────────
+
+static constexpr int32_t REFRESH_COST_GOLD = 200;
+static constexpr int32_t REFRESH_COST_ORE  = 2;
+static constexpr int32_t REFRESH_COST_WOOD = 2;
+static constexpr int64_t REFRESH_COST_EXP  = 100;
+
+int32_t CBonusSelection::getAccumulatedGold() const
+{
+	int32_t total = 0;
+	// Include persistent bonuses from all previous stages
+	for(const auto & b : getCampaign()->getPersistentBonuses())
+	{
+		if(b.getType() == CampaignBonusType::RESOURCE)
+		{
+			const auto & v = b.getValue<CampaignBonusStartingResources>();
+			if(v.resource.toEnum() == EGameResID::GOLD)
+				total += v.amount;
+		}
+	}
+	// Include current stage selections
+	const auto & bonuses = getCampaign()->scenario(GAME->server().campaignMap).travelOptions.bonusesToChoose;
+	for(size_t g = 0; g < selectedBonuses.size(); ++g)
+	{
+		if(selectedBonuses[g] < 0)
+			continue;
+		const auto idx = static_cast<size_t>(selectedBonuses[g]);
+		if(idx >= bonuses.size())
+			continue;
+		const auto & b = bonuses[idx];
+		if(b.getType() == CampaignBonusType::RESOURCE)
+		{
+			const auto & v = b.getValue<CampaignBonusStartingResources>();
+			if(v.resource.toEnum() == EGameResID::GOLD)
+				total += v.amount;
+		}
+	}
+	return total - refreshSpentGold - prevRefreshCostGold;
+}
+
+int32_t CBonusSelection::getAccumulatedOre() const
+{
+	int32_t total = 0;
+	for(const auto & b : getCampaign()->getPersistentBonuses())
+	{
+		if(b.getType() == CampaignBonusType::RESOURCE)
+		{
+			const auto & v = b.getValue<CampaignBonusStartingResources>();
+			if(v.resource.toEnum() == EGameResID::ORE || v.resource.toEnum() == EGameResID::COMMON)
+				total += v.amount;
+		}
+	}
+	const auto & bonuses = getCampaign()->scenario(GAME->server().campaignMap).travelOptions.bonusesToChoose;
+	for(size_t g = 0; g < selectedBonuses.size(); ++g)
+	{
+		if(selectedBonuses[g] < 0)
+			continue;
+		const auto idx = static_cast<size_t>(selectedBonuses[g]);
+		if(idx >= bonuses.size())
+			continue;
+		const auto & b = bonuses[idx];
+		if(b.getType() == CampaignBonusType::RESOURCE)
+		{
+			const auto & v = b.getValue<CampaignBonusStartingResources>();
+			if(v.resource.toEnum() == EGameResID::ORE || v.resource.toEnum() == EGameResID::COMMON)
+				total += v.amount;
+		}
+	}
+	return total - refreshSpentOre - prevRefreshCostOre;
+}
+
+int32_t CBonusSelection::getAccumulatedWood() const
+{
+	int32_t total = 0;
+	for(const auto & b : getCampaign()->getPersistentBonuses())
+	{
+		if(b.getType() == CampaignBonusType::RESOURCE)
+		{
+			const auto & v = b.getValue<CampaignBonusStartingResources>();
+			if(v.resource.toEnum() == EGameResID::WOOD || v.resource.toEnum() == EGameResID::COMMON)
+				total += v.amount;
+		}
+	}
+	const auto & bonuses = getCampaign()->scenario(GAME->server().campaignMap).travelOptions.bonusesToChoose;
+	for(size_t g = 0; g < selectedBonuses.size(); ++g)
+	{
+		if(selectedBonuses[g] < 0)
+			continue;
+		const auto idx = static_cast<size_t>(selectedBonuses[g]);
+		if(idx >= bonuses.size())
+			continue;
+		const auto & b = bonuses[idx];
+		if(b.getType() == CampaignBonusType::RESOURCE)
+		{
+			const auto & v = b.getValue<CampaignBonusStartingResources>();
+			if(v.resource.toEnum() == EGameResID::WOOD || v.resource.toEnum() == EGameResID::COMMON)
+				total += v.amount;
+		}
+	}
+	return total - refreshSpentWood - prevRefreshCostWood;
+}
+
+int64_t CBonusSelection::getAccumulatedExp() const
+{
+	int64_t total = 0;
+	for(const auto & b : getCampaign()->getPersistentBonuses())
+	{
+		if(b.getType() == CampaignBonusType::HERO_EXPERIENCE)
+		{
+			const auto & v = b.getValue<CampaignBonusHeroExperience>();
+			total += static_cast<int64_t>(v.experience);
+		}
+	}
+	const auto & bonuses = getCampaign()->scenario(GAME->server().campaignMap).travelOptions.bonusesToChoose;
+	for(size_t g = 0; g < selectedBonuses.size(); ++g)
+	{
+		if(selectedBonuses[g] < 0)
+			continue;
+		const auto idx = static_cast<size_t>(selectedBonuses[g]);
+		if(idx >= bonuses.size())
+			continue;
+		const auto & b = bonuses[idx];
+		if(b.getType() == CampaignBonusType::HERO_EXPERIENCE)
+		{
+			const auto & v = b.getValue<CampaignBonusHeroExperience>();
+			total += static_cast<int64_t>(v.experience);
+		}
+	}
+	return total - refreshSpentExp - prevRefreshCostExp;
+}
+
+void CBonusSelection::resetRefreshState()
+{
+	refreshSpentGold = 0;
+	refreshSpentOre = 0;
+	refreshSpentWood = 0;
+	refreshSpentExp = 0;
+	prevRefreshCostGold = getCampaign()->getRefreshCostGold();
+	prevRefreshCostOre  = getCampaign()->getRefreshCostOre();
+	prevRefreshCostWood = getCampaign()->getRefreshCostWood();
+	prevRefreshCostExp  = getCampaign()->getRefreshCostExp();
+	usedPoolGroups.clear();
+	groupDisplayStart.clear();
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Projection helper (file-scope) used by both CHeroCarryoverPanel and the
@@ -165,14 +391,18 @@ public:
 
 public:
 	/// livesCount >= 0: shows "Lives: X / 5" in the hero header (roguelike only).
+	/// ticketCount >= 0: shows "Tickets: X / 2" below lives (roguelike only).
+	/// winChance: current auto-adventure win chance (0-100); shown as hint when < 20.
 	CHeroCarryoverPanel(const HeroTypeID & heroTypeID,
 	                    const std::vector<CampaignBonus> & bonuses,
 	                    const Point & topLeft,
-	                    int livesCount = -1)
+	                    int livesCount = -1,
+	                    int ticketCount = -1,
+	                    int winChance = 100)
 		: CIntObject(0, topLeft)
 	{
 		OBJECT_CONSTRUCTION;
-		buildUI(heroTypeID, bonuses, livesCount);
+		buildUI(heroTypeID, bonuses, livesCount, ticketCount, winChance);
 	}
 
 private:
@@ -210,10 +440,30 @@ private:
 		}
 		for(int i = 0; i < 4; ++i)
 			vals[i] += bonusAccum[i];
+
+		const auto & campSt = GAME->server().si->campState;
+		if(campSt)
+		{
+			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::FIRE_MAGIC_ONLY))
+				vals[3] += 2; // Knowledge +2
+			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::WATER_MAGIC_ONLY))
+				vals[3] += 2; // Knowledge +2
+
+			// Promoted stage rule primary skill bonuses
+			if(campSt->hasPromotedStageRule(RoguelikeStageRuleType::MANA_REGEN_HALVED))
+				vals[3] += 3; // Knowledge +3
+			if(campSt->hasPromotedStageRule(RoguelikeStageRuleType::KNOWLEDGE_CAP_2))
+				vals[0] += 2; // Attack +2
+			if(campSt->hasPromotedStageRule(RoguelikeStageRuleType::SPELL_POWER_CAP_2))
+				vals[3] += 2; // Knowledge +2
+			if(campSt->hasPromotedStageRule(RoguelikeStageRuleType::SPELL_COST_TRIPLE))
+				vals[3] = std::max(vals[3], 8); // Knowledge forced to 8
+		}
 		return vals;
 	}
 
-	/// Hero type initial secondary skills merged with SECONDARY_SKILL bonuses.
+	/// Hero type initial secondary skills merged with SECONDARY_SKILL bonuses
+	/// and built-in-rule granted skills.
 	/// Higher mastery always wins for a given skill ID.
 	static std::vector<std::pair<SecondarySkill, ui8>> projectSecondarySkills(
 		const CHero * heroType, const std::vector<CampaignBonus> & bonuses)
@@ -232,6 +482,23 @@ private:
 			if(val.skill == SecondarySkill::NONE) continue;
 			const ui8 mastery = static_cast<ui8>(std::clamp(val.mastery, 1, 3));
 			skillMap[val.skill] = std::max(skillMap[val.skill], mastery);
+		}
+		// Inject skills granted by built-in campaign rules.
+		const auto & campSt = GAME->server().si->campState;
+		if(campSt)
+		{
+			auto injectSkill = [&](RoguelikeBuiltInRuleType rule, SecondarySkill skill, ui8 mastery) {
+				if(campSt->hasBuiltInRule(rule))
+					skillMap[skill] = std::max(skillMap[skill], mastery);
+			};
+			injectSkill(RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO,         SecondarySkill::LEARNING,    1);
+			injectSkill(RoguelikeBuiltInRuleType::PORTAL_ARMY_LOSS_TOWN_PORTAL,  SecondarySkill::EARTH_MAGIC, 1);
+			injectSkill(RoguelikeBuiltInRuleType::FLY_SPELL_LATE_NO_GROWTH,      SecondarySkill::AIR_MAGIC,   1);
+			injectSkill(RoguelikeBuiltInRuleType::FIRE_MAGIC_ONLY,               SecondarySkill::FIRE_MAGIC,  1);
+			injectSkill(RoguelikeBuiltInRuleType::WATER_MAGIC_ONLY,              SecondarySkill::WATER_MAGIC, 1);
+			injectSkill(RoguelikeBuiltInRuleType::AIR_EARTH_MAGIC_DOUBLE_DAMAGE, SecondarySkill::AIR_MAGIC,   2);
+			injectSkill(RoguelikeBuiltInRuleType::AIR_EARTH_MAGIC_DOUBLE_DAMAGE, SecondarySkill::EARTH_MAGIC, 2);
+			injectSkill(RoguelikeBuiltInRuleType::RANGED_ONLY_ARCHERY,           SecondarySkill::ARCHERY,     1);
 		}
 		return std::vector<std::pair<SecondarySkill, ui8>>(skillMap.begin(), skillMap.end());
 	}
@@ -267,6 +534,37 @@ private:
 			{
 				const auto & val = b.getValue<CampaignBonusSpellScroll>();
 				if(val.spell.hasValue()) spellSet.insert(val.spell);
+			}
+		}
+
+		// Inject spells granted by built-in campaign rules.
+		const auto & campSt = GAME->server().si->campState;
+		if(campSt)
+		{
+			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::THIRD_MOVEMENT_DIMENSION_DOOR))
+			{
+				spellSet.insert(SpellID(8)); // Dimension Door
+				outHasSpellbook = true;
+			}
+			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::FLY_SPELL_LATE_NO_GROWTH))
+			{
+				spellSet.insert(SpellID(6)); // Fly
+				outHasSpellbook = true;
+			}
+			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::PORTAL_ARMY_LOSS_TOWN_PORTAL))
+			{
+				spellSet.insert(SpellID(9)); // Town Portal
+				outHasSpellbook = true;
+			}
+
+			// Promoted stage rule: SPELL_DAMAGE_QUARTERED → learn all Lv4-5 spells
+			if(campSt->hasPromotedStageRule(RoguelikeStageRuleType::SPELL_DAMAGE_QUARTERED))
+			{
+				outHasSpellbook = true;
+				for(const auto & spell : LIBRARY->spellh->objects)
+					if(spell && spell->getLevel() >= 4 && spell->getLevel() <= 5
+						&& !spell->isSpecial() && !spell->isCreatureAbility())
+						spellSet.insert(spell->getId());
 			}
 		}
 
@@ -327,7 +625,7 @@ private:
 		return result;
 	}
 
-	/// Non-spellbook artifacts from ARTIFACT bonuses.
+	/// Non-spellbook artifacts from ARTIFACT bonuses and built-in rules.
 	static std::vector<ArtifactID> projectArtifacts(const std::vector<CampaignBonus> & bonuses)
 	{
 		std::vector<ArtifactID> result;
@@ -342,6 +640,37 @@ private:
 			seen.insert(val.artifact);
 			result.push_back(val.artifact);
 		}
+
+		// Inject artifacts granted by built-in campaign rules.
+		const auto & campSt = GAME->server().si->campState;
+		if(campSt)
+		{
+			auto inject = [&](ArtifactID id) {
+				if(!seen.count(id)) { seen.insert(id); result.push_back(id); }
+			};
+
+			const int scenarioNum = campSt->currentScenario().has_value()
+				? campSt->currentScenario()->getNum() : 0;
+
+			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::FIRE_MAGIC_ONLY))
+				inject(ArtifactID(86)); // Tome of Fire Magic
+			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::WATER_MAGIC_ONLY))
+				inject(ArtifactID(88)); // Tome of Water Magic
+			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::AIR_EARTH_MAGIC_DOUBLE_DAMAGE))
+			{
+				CRandomGenerator tomeRng(scenarioNum * 7777);
+				inject(tomeRng.nextInt(0, 1) == 0 ? ArtifactID(87) : ArtifactID(89));
+			}
+			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::DOUBLE_SPELL_HALF_CREATURE_DMG))
+			{
+				static constexpr std::array<int, 4> SPELL_ORBS = {79, 80, 81, 82};
+				CRandomGenerator orbRng(scenarioNum * 8888);
+				inject(ArtifactID(SPELL_ORBS[orbRng.nextInt(0, 3)]));
+			}
+			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::RANGED_ONLY_ARCHERY))
+				inject(ArtifactID(91)); // Golden Bow
+		}
+
 		return result;
 	}
 
@@ -432,7 +761,7 @@ private:
 	// ── Main UI builder ───────────────────────────────────────────────────────
 
 	void buildUI(const HeroTypeID & heroTypeID, const std::vector<CampaignBonus> & bonuses,
-	             int livesCount = -1)
+	             int livesCount = -1, int ticketCount = -1, int winChance = 100)
 	{
 		const ColorRGBA BG     {  0,   0,   0, 180};
 		const ColorRGBA BORDER {128, 100,  75, 255};
@@ -442,7 +771,7 @@ private:
 
 		// ── 1. Hero header ────────────────────────────────────────────────────
 		{
-			const int H = 72;
+			const int H = (ticketCount >= 0) ? 76 : 72;
 			addSectionBg(y, H, BG, BORDER);
 
 			keep(std::make_shared<CAnimImage>(AnimationPath::builtin("PortraitsLarge"),
@@ -458,15 +787,26 @@ private:
 				(heroType && heroType->heroClass) ? heroType->heroClass->getNameTranslated() : "",
 				W - 82));
 
-			// Row 3: "Carry-over state" or, for roguelike campaigns, the remaining lives.
 			if(livesCount >= 0)
 			{
 				const std::string livesStr = "Lives: " + std::to_string(livesCount) + " / 5";
 				const ColorRGBA livesColor = (livesCount <= 3)
-					? ColorRGBA(255, 80, 80)   // red warning when running low
+					? ColorRGBA(255, 80, 80)
 					: Colors::YELLOW;
 				keep(std::make_shared<CLabel>(75, y + 48, FONT_SMALL, ETextAlignment::TOPLEFT,
 					livesColor, livesStr, W - 82));
+
+				if(ticketCount >= 0)
+				{
+					std::string ticketStr = "Tickets: " + std::to_string(ticketCount) + " / 2";
+					const ColorRGBA ticketColor = (ticketCount <= 0)
+						? ColorRGBA(255, 80, 80)
+						: Colors::YELLOW;
+					keep(std::make_shared<CLabel>(210, y + 48, FONT_SMALL, ETextAlignment::TOPLEFT,
+						ticketColor, ticketStr, W - 220));
+					keep(std::make_shared<CLabel>(75, y + 60, FONT_TINY, ETextAlignment::TOPLEFT,
+						ColorRGBA(200, 200, 200), "Tickets unavailable when win chance < 20%", W - 82));
+				}
 			}
 			else
 			{
@@ -508,7 +848,17 @@ private:
 			if(campState && campState->hasBuiltInRule(RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY))
 			{
 				army.clear();
-				army.emplace_back(CreatureID::AZURE_DRAGON, 1);
+				int dragonCount = 1;
+				for(const auto & b : bonuses)
+				{
+					if(b.getType() == CampaignBonusType::MONSTER)
+					{
+						const auto & m = b.getValue<CampaignBonusCreatures>();
+						if(m.creature == CreatureID::AZURE_DRAGON)
+							dragonCount += m.amount;
+					}
+				}
+				army.emplace_back(CreatureID::AZURE_DRAGON, dragonCount);
 			}
 			if(campState && campState->hasBuiltInRule(RoguelikeBuiltInRuleType::RANGED_ONLY_ARCHERY))
 			{
@@ -714,13 +1064,7 @@ private:
 			auto resources = projectResources(bonuses);
 			for(const auto & b : bonuses)
 			{
-				if(b.getType() == CampaignBonusType::DOUBLE_STARTING_GOLD)
-				{
-					for(auto & [resIdx, amount] : resources)
-						if(resIdx == GameResID(EGameResID::GOLD).getNum())
-							amount *= 2;
-				}
-				if(b.getType() == CampaignBonusType::DOUBLE_STARTING_RESOURCE)
+			if(b.getType() == CampaignBonusType::DOUBLE_STARTING_RESOURCE)
 				{
 					const auto & val = b.getValue<CampaignBonusDoubleStartingResource>();
 					int chosenIdx = val.resource.getNum();
@@ -764,13 +1108,18 @@ private:
 			bool hasExtraHero = false;
 			for(const auto & b : bonuses)
 				if(b.getType() == CampaignBonusType::EXTRA_HERO) { hasExtraHero = true; break; }
-			if(hasExtraHero)
+			const auto & campSt = GAME->server().si->campState;
+			bool dynamicDuo = campSt && campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO);
+			if(hasExtraHero || dynamicDuo)
 			{
 				const int H = 44;
 				addSectionBg(y, H, BG, BORDER);
 				addSectionTitle(y, "Extra Hero");
+				std::string desc = dynamicDuo
+					? "Dynamic Duo: 2nd hero each stage"
+					: "Random faction hero each stage";
 				keep(std::make_shared<CLabel>(W / 2, y + 26, FONT_SMALL, ETextAlignment::CENTER,
-					Colors::YELLOW, "Random faction hero each stage"));
+					Colors::YELLOW, desc));
 				y += H + 2;
 			}
 		}
@@ -1011,6 +1360,30 @@ private:
 			}
 		}
 
+		// ── 16b. Rule-granted passive perks ──────────────────────────────────
+		{
+			const auto & campSt2 = GAME->server().si->campState;
+			std::vector<std::string> rulePerks;
+			if(campSt2)
+			{
+				if(campSt2->hasBuiltInRule(RoguelikeBuiltInRuleType::AUTO_CAPTURE_ZONE_MINES))
+					rulePerks.push_back("+30% resource income bonus");
+
+				for(const auto & rule : campSt2->getPromotedStageRules())
+					rulePerks.push_back("[Perm] " + getStageRuleDisplayText(rule));
+			}
+			if(!rulePerks.empty())
+			{
+				const int H = 22 + static_cast<int>(rulePerks.size()) * 18;
+				addSectionBg(y, H, BG, BORDER);
+				addSectionTitle(y, "Rule Perks");
+				for(int i = 0; i < static_cast<int>(rulePerks.size()); ++i)
+					keep(std::make_shared<CLabel>(W / 2, y + 22 + i * 18, FONT_SMALL,
+						ETextAlignment::CENTER, Colors::WHITE, rulePerks[i]));
+				y += H + 2;
+			}
+		}
+
 		// ── 17. Town Creatures bonus ──────────────────────────────────────────
 		{
 			std::map<int, int> amountByTier;
@@ -1201,6 +1574,82 @@ private:
 			}
 		}
 
+		// ── 22. Spell Specialty Enhancement ──────────────────────────────────
+		{
+			int count = 0;
+			std::string spellName;
+			for(const auto & b : bonuses)
+			{
+				if(b.getType() != CampaignBonusType::SPELL_SPECIALTY_ENHANCE) continue;
+				++count;
+				if(spellName.empty())
+				{
+					const auto & val = b.getValue<CampaignBonusSpellSpecialty>();
+					const auto * sp = val.spell.toSpell();
+					spellName = sp ? sp->getNameTranslated() : "?";
+				}
+			}
+			if(count > 0)
+			{
+				const int H = 44;
+				addSectionBg(y, H, BG, BORDER);
+				addSectionTitle(y, "Spell Specialty");
+				keep(std::make_shared<CLabel>(W / 2, y + 26, FONT_MEDIUM, ETextAlignment::CENTER,
+					Colors::WHITE, spellName + " enhanced x" + std::to_string(count)));
+				y += H + 2;
+			}
+		}
+
+		{
+			int count = 0;
+			std::string skillName;
+			int totalEnhance = 0;
+			for(const auto & b : bonuses)
+			{
+				if(b.getType() != CampaignBonusType::SKILL_SPECIALTY_ENHANCE) continue;
+				++count;
+				const auto & val = b.getValue<CampaignBonusSkillSpecialty>();
+				totalEnhance += val.enhanceValue;
+				if(skillName.empty())
+				{
+					const auto * sk = LIBRARY->skillh->objects[val.skill.getNum()].get();
+					skillName = sk ? sk->getNameTranslated() : "?";
+				}
+			}
+			if(count > 0)
+			{
+				const int H = 44;
+				addSectionBg(y, H, BG, BORDER);
+				addSectionTitle(y, "Skill Specialty");
+				keep(std::make_shared<CLabel>(W / 2, y + 26, FONT_MEDIUM, ETextAlignment::CENTER,
+					Colors::WHITE, skillName + " +" + std::to_string(totalEnhance) + " (x" + std::to_string(count) + ")"));
+				y += H + 2;
+			}
+		}
+
+		{
+			int count = 0;
+			int totalAtk = 0;
+			int totalDef = 0;
+			for(const auto & b : bonuses)
+			{
+				if(b.getType() != CampaignBonusType::BALLISTA_SPECIALTY_ENHANCE) continue;
+				++count;
+				const auto & val = b.getValue<CampaignBonusBallistaSpecialty>();
+				totalAtk += val.atkBonus;
+				totalDef += val.defBonus;
+			}
+			if(count > 0)
+			{
+				const int H = 44;
+				addSectionBg(y, H, BG, BORDER);
+				addSectionTitle(y, "Ballista Specialty");
+				keep(std::make_shared<CLabel>(W / 2, y + 26, FONT_MEDIUM, ETextAlignment::CENTER,
+					Colors::WHITE, "Ballista +" + std::to_string(totalAtk) + " ATK/+" + std::to_string(totalDef) + " DEF (x" + std::to_string(count) + ")"));
+				y += H + 2;
+			}
+		}
+
 		pos.w = W;
 		pos.h = y;
 	}
@@ -1233,14 +1682,14 @@ public:
 	CScrollableCarryoverWrapper(const HeroTypeID & hero,
 	                             const std::vector<CampaignBonus> & bonuses,
 	                             const Point & topLeft, int viewH,
-	                             int livesCount = -1)
+	                             int livesCount = -1,
+	                             int ticketCount = -1,
+	                             int winChance = 100)
 		: CIntObject(0, topLeft)
 		, viewportH(viewH)
 	{
 		OBJECT_CONSTRUCTION;
-		// Panel is placed at (0, 0) relative to our top-left; OBJECT_CONSTRUCTION
-		// adjusts its absolute position to our pos.topLeft() automatically.
-		panel = std::make_shared<CHeroCarryoverPanel>(hero, bonuses, Point(0, 0), livesCount);
+		panel = std::make_shared<CHeroCarryoverPanel>(hero, bonuses, Point(0, 0), livesCount, ticketCount, winChance);
 
 		pos.w = CHeroCarryoverPanel::W;
 		pos.h = viewportH;
@@ -1330,7 +1779,7 @@ std::string CBonusSelection::getBonusShortText(const CampaignBonus & bonus) cons
 	{
 		const auto & v = bonus.getValue<CampaignBonusSpell>();
 		const auto * sp = v.spell.toSpell();
-		std::string t = sp ? sp->getNameTranslated() : "?";
+		std::string t = "Spell: " + (sp ? sp->getNameTranslated() : "?");
 		if(v.spell2 != SpellID::NONE)
 		{
 			const auto * sp2 = v.spell2.toSpell();
@@ -1368,7 +1817,7 @@ std::string CBonusSelection::getBonusShortText(const CampaignBonus & bonus) cons
 	case CampaignBonusType::ARTIFACT:
 	{
 		const auto & v = bonus.getValue<CampaignBonusArtifact>();
-		return v.artifact.toArtifact()->getNameTranslated();
+		return "Artifact: " + v.artifact.toArtifact()->getNameTranslated();
 	}
 	case CampaignBonusType::SPELL_SCROLL:
 	{
@@ -1498,6 +1947,8 @@ std::string CBonusSelection::getBonusShortText(const CampaignBonus & bonus) cons
 	{
 		const auto & v = bonus.getValue<CampaignBonusCreatureDefBuff>();
 		const std::string name = getCreatureNameForTier(v.tier);
+		if(v.defense > 0 && v.hp > 0)
+			return name + " +" + std::to_string(v.defense) + " DEF/+" + std::to_string(v.hp) + " HP";
 		if(v.defense > 0) return name + " +" + std::to_string(v.defense) + " Defense";
 		return name + " +" + std::to_string(v.hp) + " HP";
 	}
@@ -1505,6 +1956,8 @@ std::string CBonusSelection::getBonusShortText(const CampaignBonus & bonus) cons
 	{
 		const auto & v = bonus.getValue<CampaignBonusCreatureAtkBuff>();
 		const std::string name = getCreatureNameForTier(v.tier);
+		if(v.attack > 0 && v.damage > 0)
+			return name + " +" + std::to_string(v.attack) + " ATK/+" + std::to_string(v.damage) + " DMG";
 		if(v.attack > 0) return name + " +" + std::to_string(v.attack) + " Attack";
 		return name + " +" + std::to_string(v.damage) + " Damage";
 	}
@@ -1545,8 +1998,6 @@ std::string CBonusSelection::getBonusShortText(const CampaignBonus & bonus) cons
 		const auto & v = bonus.getValue<CampaignBonusDoubleIncome>();
 		return v.isGold ? "2x Gold Income" : "2x Res Income";
 	}
-	case CampaignBonusType::DOUBLE_STARTING_GOLD:
-		return "2x Starting Gold";
 	case CampaignBonusType::DOUBLE_STARTING_RESOURCE:
 	{
 		const auto & v = bonus.getValue<CampaignBonusDoubleStartingResource>();
@@ -1572,6 +2023,29 @@ std::string CBonusSelection::getBonusShortText(const CampaignBonus & bonus) cons
 	{
 		const auto & v = bonus.getValue<CampaignBonusMondayGoldReserve>();
 		return "+" + std::to_string(v.percent) + "% Monday Gold";
+	}
+	case CampaignBonusType::COMPLETION_TICKET:
+		return "Ticket +1";
+	case CampaignBonusType::SPELL_SPECIALTY_ENHANCE:
+	{
+		const auto & v = bonus.getValue<CampaignBonusSpellSpecialty>();
+		const auto * sp = v.spell.toSpell();
+		std::string spName = sp ? sp->getNameTranslated() : "?";
+		if(v.specialtyKind == 0)
+			return "Enhance " + spName + " +15%";
+		else
+			return "Enhance " + spName;
+	}
+	case CampaignBonusType::SKILL_SPECIALTY_ENHANCE:
+	{
+		const auto & v = bonus.getValue<CampaignBonusSkillSpecialty>();
+		const auto * sk = LIBRARY->skillh->objects[v.skill.getNum()].get();
+		return "Enhance " + (sk ? sk->getNameTranslated() : "?") + " +" + std::to_string(v.enhanceValue);
+	}
+	case CampaignBonusType::BALLISTA_SPECIALTY_ENHANCE:
+	{
+		const auto & v = bonus.getValue<CampaignBonusBallistaSpecialty>();
+		return "Enhance Ballista +" + std::to_string(v.atkBonus) + " ATK/DEF";
 	}
 	}
 	return "Bonus";
@@ -1766,6 +2240,8 @@ std::string CBonusSelection::getBonusDisplayText(const CampaignBonus & bonus) co
 	{
 		const auto & v = bonus.getValue<CampaignBonusCreatureDefBuff>();
 		const std::string name = getCreatureNameForTier(v.tier);
+		if(v.defense > 0 && v.hp > 0)
+			return name + ": +" + std::to_string(v.defense) + " Defense & +" + std::to_string(v.hp) + " HP (Azure Dragon)";
 		if(v.defense > 0)
 			return name + ": +" + std::to_string(v.defense) + " Defense (all your Tier " + std::to_string(v.tier) + " creatures)";
 		return name + ": +" + std::to_string(v.hp) + " HP (all your Tier " + std::to_string(v.tier) + " creatures)";
@@ -1774,6 +2250,8 @@ std::string CBonusSelection::getBonusDisplayText(const CampaignBonus & bonus) co
 	{
 		const auto & v = bonus.getValue<CampaignBonusCreatureAtkBuff>();
 		const std::string name = getCreatureNameForTier(v.tier);
+		if(v.attack > 0 && v.damage > 0)
+			return name + ": +" + std::to_string(v.attack) + " Attack & +" + std::to_string(v.damage) + " Damage (Azure Dragon)";
 		if(v.attack > 0)
 			return name + ": +" + std::to_string(v.attack) + " Attack (all your Tier " + std::to_string(v.tier) + " creatures)";
 		return name + ": +" + std::to_string(v.damage) + " Damage (all your Tier " + std::to_string(v.tier) + " creatures)";
@@ -1819,8 +2297,6 @@ std::string CBonusSelection::getBonusDisplayText(const CampaignBonus & bonus) co
 		const auto & v = bonus.getValue<CampaignBonusDoubleIncome>();
 		return v.isGold ? "Double Gold Income % (one-time)" : "Double Resource Income % (one-time)";
 	}
-	case CampaignBonusType::DOUBLE_STARTING_GOLD:
-		return "Double starting gold bonus (one-time)";
 	case CampaignBonusType::DOUBLE_STARTING_RESOURCE:
 	{
 		const auto & v = bonus.getValue<CampaignBonusDoubleStartingResource>();
@@ -1846,6 +2322,32 @@ std::string CBonusSelection::getBonusDisplayText(const CampaignBonus & bonus) co
 	{
 		const auto & v = bonus.getValue<CampaignBonusMondayGoldReserve>();
 		return "+" + std::to_string(v.percent) + "% of current gold on Monday (after income); triggers capped by town count";
+	}
+	case CampaignBonusType::COMPLETION_TICKET:
+		return "+1 Completion Ticket (max 2). Use a ticket in Adventure Options to instantly win a non-boss stage.";
+	case CampaignBonusType::SPELL_SPECIALTY_ENHANCE:
+	{
+		const auto & v = bonus.getValue<CampaignBonusSpellSpecialty>();
+		const auto * sp = v.spell.toSpell();
+		std::string spName = sp ? sp->getNameTranslated() : "?";
+		if(v.specialtyKind == 0)
+			return "Enhance " + spName + " Specialty: +15% damage for this spell (permanent, stacks up to 2x).";
+		else
+			return "Enhance " + spName + " Specialty: strengthen the spell's buff/debuff effect (permanent, stacks up to 2x).";
+	}
+	case CampaignBonusType::SKILL_SPECIALTY_ENHANCE:
+	{
+		const auto & v = bonus.getValue<CampaignBonusSkillSpecialty>();
+		const auto * sk = LIBRARY->skillh->objects[v.skill.getNum()].get();
+		std::string name = sk ? sk->getNameTranslated() : "?";
+		return "Enhance " + name + " Specialty: +" + std::to_string(v.enhanceValue)
+			 + " to " + name + " effect (permanent, stacks up to 2x).";
+	}
+	case CampaignBonusType::BALLISTA_SPECIALTY_ENHANCE:
+	{
+		const auto & v = bonus.getValue<CampaignBonusBallistaSpecialty>();
+		return "Enhance Ballista Specialty: +" + std::to_string(v.atkBonus) + " Attack, +"
+			 + std::to_string(v.defBonus) + " Defense for Ballista (permanent, stacks up to 2x).";
 	}
 	}
 	return "Bonus";
@@ -1883,20 +2385,12 @@ void CBonusSelection::refreshBonusSummary()
 	for(const auto & b : activeCamp->getPersistentBonuses())
 		persistentTexts.push_back(getBonusDisplayText(b));
 
-	// Default starter bonuses (2% gold, 5% resource) are injected by prepareToStartGame on
-	// first launch, so they are absent from persistentBonuses during the lobby of stage 0.
-	// Show them here so the player knows about them from the start.
-	if(getCampaign()->isRoguelikeCampaign() && activeCamp->conqueredScenarios().empty())
+	// Baseline income (2% gold, 5% resource) is always present for roguelike campaigns.
+	// Inject synthetic text entries so the summary always reflects the baseline.
+	if(getCampaign()->isRoguelikeCampaign())
 	{
-		const auto & pb = activeCamp->getPersistentBonuses();
-		bool hasGold = std::any_of(pb.begin(), pb.end(),
-			[](const CampaignBonus & b){ return b.getType() == CampaignBonusType::INCOME_GOLD; });
-		bool hasRes  = std::any_of(pb.begin(), pb.end(),
-			[](const CampaignBonus & b){ return b.getType() == CampaignBonusType::INCOME_WOODORE; });
-		if(!hasGold)
-			persistentTexts.push_back(getBonusDisplayText(CampaignBonus(CampaignBonusIncomeGold{20})));
-		if(!hasRes)
-			persistentTexts.push_back(getBonusDisplayText(CampaignBonus(CampaignBonusIncomeWoodOre{50})));
+		persistentTexts.push_back(getBonusDisplayText(CampaignBonus(CampaignBonusIncomeGold{20})));
+		persistentTexts.push_back(getBonusDisplayText(CampaignBonus(CampaignBonusIncomeWoodOre{50})));
 	}
 
 	// Current stage's chosen bonuses.
@@ -1960,29 +2454,60 @@ void CBonusSelection::refreshBonusSummary()
 	if(stageRulesBox && activeCamp->isRoguelikeCampaign() && GAME->server().campaignMap != CampaignScenarioID::NONE)
 	{
 		const bool isBoss = CampaignState::isBossStage(GAME->server().campaignMap);
-		const auto & rules = activeCamp->getStageRules(GAME->server().campaignMap);
+		const auto & rawRules = activeCamp->getRawStageRules(GAME->server().campaignMap);
+		const auto & promoted = activeCamp->getPromotedStageRules();
+
+		logGlobal->info("[RulesDisplay] campaignMap=%d promotedRules=%d rawRules=%d promotionDone=%d",
+			GAME->server().campaignMap.getNum(),
+			static_cast<int>(promoted.size()),
+			static_cast<int>(rawRules.size()),
+			activeCamp->isStageRulePromotionDone() ? 1 : 0);
 
 		std::string rulesText;
+		std::string popupText;
 
 		auto builtInRule = activeCamp->getBuiltInRule();
 		if(builtInRule.has_value())
+		{
 			rulesText += "Rule: " + getBuiltInRuleDisplayText(*builtInRule);
+			popupText += "Campaign Rule:\n" + getBuiltInRuleDisplayText(*builtInRule);
+		}
+
+		for(const auto & rule : promoted)
+		{
+			if(!rulesText.empty()) rulesText += "\n";
+			rulesText += "[Perm] " + getStageRuleDisplayText(rule);
+
+			if(!popupText.empty()) popupText += "\n\n";
+			popupText += "[Perm] " + getStageRuleDisplayText(rule);
+		}
 
 		if(isBoss)
 		{
 			if(!rulesText.empty()) rulesText += "\n";
 			rulesText += "BOSS STAGE: " + getBossDisplayName(activeCamp->getRoguelikeBossType());
 			rulesText += "\n- Auto-adventure disabled";
+
+			if(!popupText.empty()) popupText += "\n\n";
+			popupText += "BOSS STAGE: " + getBossDisplayName(activeCamp->getRoguelikeBossType());
+			popupText += "\n- Auto-adventure disabled";
 		}
-		if(!rules.empty())
+		if(!rawRules.empty())
 		{
 			if(!rulesText.empty())
 				rulesText += "\n";
 			rulesText += isBoss ? "Rules:" : "Stage Rules:";
-			for(const auto & rule : rules)
-				rulesText += "\n- " + getStageRuleDisplayText(rule);
+			if(!popupText.empty())
+				popupText += "\n\n";
+			popupText += isBoss ? "Rules:" : "Stage Rules:";
+			for(const auto & rule : rawRules)
+			{
+				rulesText += "\n- " + getStageRuleNegativeText(rule);
+				popupText += "\n- " + getStageRuleNegativeText(rule);
+			}
 		}
 		stageRulesBox->setText(rulesText);
+		stageRulesPopupText = popupText;
 	}
 
 	logGlobal->trace("Bonus summary refreshed: persistent=%d current=%d",
@@ -1998,7 +2523,6 @@ static bool isDoubleBonusType(CampaignBonusType t)
 		|| t == CampaignBonusType::DOUBLE_TOWN_CREATURES
 		|| t == CampaignBonusType::DOUBLE_CREATURE_BUFF
 		|| t == CampaignBonusType::DOUBLE_INCOME
-		|| t == CampaignBonusType::DOUBLE_STARTING_GOLD
 		|| t == CampaignBonusType::DOUBLE_STARTING_RESOURCE;
 }
 
@@ -2037,20 +2561,37 @@ std::vector<CampaignBonus> CBonusSelection::getBonusesForHeroPanel() const
 		}
 	}
 
-	// Roguelike default starter bonuses (2% gold, 5% resource) are added in prepareToStartGame
-	// when the game starts. Before that (lobby) they are not in persistentBonuses. Include them
-	// in the hero panel display so the player sees them from the start.
-	if(getCampaign()->isRoguelikeCampaign() && activeCamp->conqueredScenarios().empty())
+	// Baseline income (2% gold, 5% resource) is applied in generatePlayerIncome
+	// via a non-zero initial goldPct/woodOrePct. Always inject synthetic entries
+	// so the hero panel reflects the full total (baseline + player bonuses).
+	if(getCampaign()->isRoguelikeCampaign())
 	{
-		auto hasIncomeType = [&result](CampaignBonusType t)
+		result.push_back(CampaignBonus(CampaignBonusIncomeGold{20}));
+		result.push_back(CampaignBonus(CampaignBonusIncomeWoodOre{50}));
+	}
+
+	// Inject synthetic negative entries for refresh costs so the Hero Details
+	// panel reflects the actual starting resources after reroll deductions.
+	// This includes both the current stage's spending (refreshSpent*) and
+	// cumulative costs from all previous stages (getRefreshCost*).
+	if(!inGameplay && getCampaign()->isRoguelikeCampaign())
+	{
+		const int32_t totalGold = refreshSpentGold + prevRefreshCostGold;
+		const int32_t totalOre  = refreshSpentOre  + prevRefreshCostOre;
+		const int32_t totalWood = refreshSpentWood + prevRefreshCostWood;
+		const int64_t totalExp  = refreshSpentExp  + prevRefreshCostExp;
+
+		if(totalGold > 0)
+			result.push_back(CampaignBonus(CampaignBonusStartingResources{GameResID(EGameResID::GOLD), -totalGold}));
+		if(totalOre > 0)
+			result.push_back(CampaignBonus(CampaignBonusStartingResources{GameResID(EGameResID::ORE), -totalOre}));
+		if(totalWood > 0)
+			result.push_back(CampaignBonus(CampaignBonusStartingResources{GameResID(EGameResID::WOOD), -totalWood}));
+		if(totalExp > 0)
 		{
-			return std::any_of(result.begin(), result.end(),
-				[t](const CampaignBonus & b) { return b.getType() == t; });
-		};
-		if(!hasIncomeType(CampaignBonusType::INCOME_GOLD))
-			result.push_back(CampaignBonus(CampaignBonusIncomeGold{20}));   // 2% (deci-pct)
-		if(!hasIncomeType(CampaignBonusType::INCOME_WOODORE))
-			result.push_back(CampaignBonus(CampaignBonusIncomeWoodOre{50})); // 5% (deci-pct)
+			const auto strongestHero = HeroTypeID::CAMP_STRONGEST;
+			result.push_back(CampaignBonus(CampaignBonusHeroExperience{strongestHero, static_cast<TExpType>(-totalExp)}));
+		}
 	}
 
 	return result;
@@ -2058,25 +2599,35 @@ std::vector<CampaignBonus> CBonusSelection::getBonusesForHeroPanel() const
 
 bool CBonusSelection::promptMissingBonusSelection()
 {
-	const auto & bonuses = getCampaign()->scenario(GAME->server().campaignMap).travelOptions.bonusesToChoose;
+	const auto & travel = getCampaign()->scenario(GAME->server().campaignMap).travelOptions;
+	const auto & bonuses = travel.bonusesToChoose;
 	const size_t kOptionsPerGroup = getCampaign()->isRoguelikeCampaign() ? 5u : 3u;
-	const size_t groupCount = bonuses.empty() ? 0 : (bonuses.size() + kOptionsPerGroup - 1) / kOptionsPerGroup;
+	const bool isRoguelike = getCampaign()->isRoguelikeCampaign();
+
+	// For roguelike, use originalGroupCount; for classic, compute from bonuses
+	const size_t groupCount = isRoguelike && travel.originalGroupCount > 0
+		? static_cast<size_t>(travel.originalGroupCount)
+		: (bonuses.empty() ? 0 : (bonuses.size() + kOptionsPerGroup - 1) / kOptionsPerGroup);
+
 	logGlobal->info("Bonus prompt check: scenario=%d totalBonuses=%d groups=%d", GAME->server().campaignMap.getNum(), static_cast<int>(bonuses.size()), static_cast<int>(groupCount));
-	// createBonusesIcons() (called by updateAfterStateChange) already handles resets for
-	// scenario changes and ABANDON_STAGE. Here we only guard against size mismatches that
-	// could occur if prompt is called before updateAfterStateChange (defensive only).
+
 	if(selectedBonuses.size() != groupCount)
 	{
 		lastBonusScenario = GAME->server().campaignMap;
 		selectedBonuses.assign(groupCount, -1);
 	}
 
+	// Initialize groupDisplayStart on first call
+	if(isRoguelike && groupDisplayStart.size() != groupCount)
+	{
+		groupDisplayStart.resize(groupCount);
+		for(size_t g = 0; g < groupCount; ++g)
+			groupDisplayStart[g] = g * kOptionsPerGroup;
+	}
+
 	static const std::array<std::string, 6> rarityNames = {"Junk", "Common", "Uncommon", "Rare", "Epic", "Legendary"};
 	static const std::array<std::string, 5> difficultyNames = {"Pawn", "Knight", "Rook (Hard)", "Queen (Expert)", "King (Impossible)"};
 
-	// Resolve previous-stage difficulty once; create a fresh icon widget per popup
-	// (each CObjectListWindow takes child ownership so each needs its own instance).
-	// GSPBUT3.DEF = Pawn (diff 0) … GSPBUT7.DEF = King (diff 4).
 	int prevDiffValue = -1;
 	std::string prevDiffTag;
 	const int stageNum = GAME->server().campaignMap.getNum();
@@ -2096,42 +2647,50 @@ bool CBonusSelection::promptMissingBonusSelection()
 		if(selectedBonuses[group] >= 0)
 			continue;
 
-		std::vector<std::string> labels;
-		std::vector<int> bonusIds;
-		const size_t begin = group * kOptionsPerGroup;
+		// Use groupDisplayStart for roguelike, original offset for classic
+		const size_t begin = isRoguelike ? groupDisplayStart[group] : group * kOptionsPerGroup;
 		const size_t end = std::min(begin + kOptionsPerGroup, bonuses.size());
 
-		// Determine rarity from the first bonus in the group (all share the same tier).
-		std::string rarityTag;
-		if(begin < bonuses.size())
-		{
-			const int8_t r = bonuses[begin].roguelikeRarity;
-			if(r >= 0 && r < static_cast<int8_t>(rarityNames.size()))
-				rarityTag = " — " + rarityNames[r];
-		}
+		std::vector<std::string> labels;
+		std::vector<int> bonusIds;
 
-		// Build per-item rarity icons (all items in the same group share one rarity).
+		const int8_t groupRarity = (group < travel.groupRarities.size())
+			? travel.groupRarities[group]
+			: (begin < bonuses.size() ? bonuses[begin].roguelikeRarity : -1);
+
+		std::string rarityTag;
+		if(groupRarity >= 0 && groupRarity < static_cast<int8_t>(rarityNames.size()))
+			rarityTag = " — " + rarityNames[groupRarity];
+
 		std::vector<std::shared_ptr<IImage>> itemIcons;
 		for(size_t idx = begin; idx < end; ++idx)
 		{
 			labels.push_back(getBonusShortText(bonuses[idx]));
 			bonusIds.push_back(static_cast<int>(idx));
-			itemIcons.push_back(makeRarityIcon(bonuses[idx].roguelikeRarity));
+			itemIcons.push_back(makeRarityIcon(groupRarity));
 		}
 
-		// Fresh icon instance per popup — each CObjectListWindow adds it as a child
-		// and removes it on close, so they must not share the same widget object.
 		std::shared_ptr<CAnimImage> diffIcon;
 		if(prevDiffValue >= 0)
 			diffIcon = std::make_shared<CAnimImage>(
 				AnimationPath::builtinTODO("GSPBUT" + std::to_string(prevDiffValue + 3) + ".DEF"),
 				0, 0, 0, 0);
 
+		// Build description with refresh bank info for roguelike
+		std::string descrText = "Opening reward " + std::to_string(group + 1) + "/" + std::to_string(groupCount) + rarityTag + prevDiffTag;
+		if(isRoguelike && group > 0)
+		{
+			descrText += " | Bank: " + std::to_string(getAccumulatedGold()) + "g "
+				+ std::to_string(getAccumulatedOre()) + "o "
+				+ std::to_string(getAccumulatedWood()) + "w "
+				+ std::to_string(getAccumulatedExp()) + "xp";
+		}
+
 		auto window = std::make_shared<CObjectListWindow>(
 			labels,
 			diffIcon,
 			"Choose one bonus",
-			"Opening reward " + std::to_string(group + 1) + "/" + std::to_string(groupCount) + rarityTag + prevDiffTag,
+			descrText,
 			[this, group, bonusIds](int index)
 			{
 				if(index >= 0 && index < (int)bonusIds.size())
@@ -2145,7 +2704,7 @@ bool CBonusSelection::promptMissingBonusSelection()
 			0,
 			itemIcons
 		);
-		
+
 		// Right-click: show a picture-and-text popup for the hovered bonus.
 		window->onPopup = [this, begin](int idx)
 		{
@@ -2184,7 +2743,6 @@ bool CBonusSelection::promptMissingBonusSelection()
 				case CampaignBonusType::PRIMARY_SKILL:
 				{
 					const auto & v = bonus.getValue<CampaignBonusPrimarySkill>();
-					// Show the first non-zero primary skill.
 					for(int i = 0; i < (int)v.amounts.size(); ++i)
 					{
 						if(v.amounts[i] != 0)
@@ -2201,29 +2759,27 @@ bool CBonusSelection::promptMissingBonusSelection()
 					comp = std::make_shared<CComponent>(ComponentType::SEC_SKILL, v.skill, v.mastery);
 					break;
 				}
-			case CampaignBonusType::RESOURCE:
-			{
-				const auto & v = bonus.getValue<CampaignBonusStartingResources>();
-				GameResID displayRes = v.resource;
-				if(v.resource.toEnum() == EGameResID::COMMON)
-					displayRes = GameResID(EGameResID::WOOD);
-				else if(v.resource.toEnum() == EGameResID::RARE)
-					displayRes = GameResID(EGameResID::CRYSTAL);
-				comp = std::make_shared<CComponent>(ComponentType::RESOURCE, displayRes, v.amount);
-				break;
-			}
-		case CampaignBonusType::CREATURE_UPGRADE:
-			{
-				const auto & v = bonus.getValue<CampaignBonusCreatureUpgrade>();
-				// Show the upgraded creature as the component icon.
-				comp = std::make_shared<CComponent>(ComponentType::CREATURE, v.toCreature, 0);
-				break;
-			}
-			case CampaignBonusType::TOWN_CREATURES:
-				// No specific creature ID available for a tier-based bonus; text-only popup.
-				break;
-			default:
-				break;
+				case CampaignBonusType::RESOURCE:
+				{
+					const auto & v = bonus.getValue<CampaignBonusStartingResources>();
+					GameResID displayRes = v.resource;
+					if(v.resource.toEnum() == EGameResID::COMMON)
+						displayRes = GameResID(EGameResID::WOOD);
+					else if(v.resource.toEnum() == EGameResID::RARE)
+						displayRes = GameResID(EGameResID::CRYSTAL);
+					comp = std::make_shared<CComponent>(ComponentType::RESOURCE, displayRes, v.amount);
+					break;
+				}
+				case CampaignBonusType::CREATURE_UPGRADE:
+				{
+					const auto & v = bonus.getValue<CampaignBonusCreatureUpgrade>();
+					comp = std::make_shared<CComponent>(ComponentType::CREATURE, v.toCreature, 0);
+					break;
+				}
+				case CampaignBonusType::TOWN_CREATURES:
+					break;
+				default:
+					break;
 			}
 			const std::string text = getBonusDisplayText(bonus);
 			if(comp)
@@ -2231,8 +2787,155 @@ bool CBonusSelection::promptMissingBonusSelection()
 			else
 				CRClickPopup::createAndPush(text);
 		};
+
+		// --- Add 4 refresh buttons for roguelike mode ---
+		if(isRoguelike)
+		{
+			activeRefreshWidgets.clear();
+
+			// Build list of currently selected bonuses for conflict checking
+			std::vector<CampaignBonus> currentSelections;
+			for(size_t g = 0; g < selectedBonuses.size(); ++g)
+			{
+				if(selectedBonuses[g] >= 0 && static_cast<size_t>(selectedBonuses[g]) < bonuses.size())
+					currentSelections.push_back(bonuses[static_cast<size_t>(selectedBonuses[g])]);
+			}
+			const auto & persistentBonusList = getCampaign()->getPersistentBonuses();
+
+			const int32_t bankGold = getAccumulatedGold();
+			const int32_t bankOre  = getAccumulatedOre();
+			const int32_t bankWood = getAccumulatedWood();
+			const int64_t bankExp  = getAccumulatedExp();
+
+			struct RefreshBtnInfo { std::string label; int64_t cost; int64_t bank; int type; };
+			std::array<RefreshBtnInfo, 4> btnInfos = {{
+				{"-" + std::to_string(REFRESH_COST_GOLD) + "g",  REFRESH_COST_GOLD, bankGold, 0},
+				{"-" + std::to_string(REFRESH_COST_ORE)  + " ore",  REFRESH_COST_ORE,  bankOre,  1},
+				{"-" + std::to_string(REFRESH_COST_WOOD) + " wood", REFRESH_COST_WOOD, bankWood, 2},
+				{"-" + std::to_string(REFRESH_COST_EXP)  + " xp",  REFRESH_COST_EXP,  bankExp,  3},
+			}};
+
+			for(int bi = 0; bi < 4; ++bi)
+			{
+				const auto & info = btnInfos[bi];
+				const int btnX = 6 + bi * 73;
+				const int btnY = 382;
+				const bool canAfford = info.bank >= info.cost;
+
+				auto bg = std::make_shared<TransparentFilledRectangle>(
+					Rect(btnX, btnY, 70, 16),
+					ColorRGBA(0, 0, 0, canAfford ? 255 : 180),
+					canAfford ? ColorRGBA(180, 160, 100) : ColorRGBA(80, 80, 80));
+				window->addChild(bg.get(), true);
+				activeRefreshWidgets.push_back(bg);
+
+				auto lbl = std::make_shared<CLabel>(btnX + 35, btnY + 8, FONT_TINY, ETextAlignment::CENTER,
+					canAfford ? Colors::WHITE : Colors::ORANGE,
+					info.label);
+				window->addChild(lbl.get(), true);
+				activeRefreshWidgets.push_back(lbl);
+
+				if(canAfford)
+				{
+					const int refreshType = info.type;
+					auto clickArea = std::make_shared<LRClickableArea>(Rect(btnX, btnY, 70, 16),
+						[this, group, refreshType, currentSelections, persistentBonusList]()
+					{
+						switch(refreshType)
+						{
+							case 0: refreshSpentGold += REFRESH_COST_GOLD; break;
+							case 1: refreshSpentOre  += REFRESH_COST_ORE;  break;
+							case 2: refreshSpentWood += REFRESH_COST_WOOD; break;
+							case 3: refreshSpentExp  += REFRESH_COST_EXP;  break;
+						}
+
+						const auto & travel = getCampaign()->scenario(GAME->server().campaignMap).travelOptions;
+						const auto & latestBonuses = travel.bonusesToChoose;
+						const size_t kOpts = 5u;
+						const size_t totalGroupsInPool = latestBonuses.size() / kOpts;
+
+						const int8_t wantedRarity = (group < travel.groupRarities.size())
+							? travel.groupRarities[group] : -1;
+
+						logGlobal->info("Refresh: group=%d wantedRarity=%d usedPool=%d totalPool=%d refreshSpent(g=%d o=%d w=%d e=%lld)",
+							static_cast<int>(group), static_cast<int>(wantedRarity),
+							static_cast<int>(usedPoolGroups.size()), static_cast<int>(totalGroupsInPool),
+							refreshSpentGold, refreshSpentOre, refreshSpentWood, static_cast<long long>(refreshSpentExp));
+
+						bool found = false;
+						const size_t originalGroupCount = static_cast<size_t>(travel.originalGroupCount > 0 ? travel.originalGroupCount : 0);
+
+						// Scan all pool groups (skip original groups and already-used ones)
+						for(int attempt = 0; attempt < 2 && !found; ++attempt)
+						{
+							const auto & curTravel = getCampaign()->scenario(GAME->server().campaignMap).travelOptions;
+							const size_t curTotalGroups = curTravel.bonusesToChoose.size() / kOpts;
+
+							for(size_t gi = originalGroupCount; gi < curTotalGroups; ++gi)
+							{
+								if(usedPoolGroups.count(gi))
+									continue;
+
+								const auto & latestTravel = getCampaign()->scenario(GAME->server().campaignMap).travelOptions;
+
+								if(wantedRarity >= 0 && gi < latestTravel.groupRarities.size()
+									&& latestTravel.groupRarities[gi] != wantedRarity)
+									continue;
+
+								const size_t candidateStart = gi * kOpts;
+								const auto & latest = latestTravel.bonusesToChoose;
+								if(candidateStart + kOpts > latest.size())
+									continue;
+
+								if(!groupHasConflict(latest, candidateStart, kOpts, currentSelections, persistentBonusList))
+								{
+									const int8_t candidateRarity = (gi < latestTravel.groupRarities.size())
+										? latestTravel.groupRarities[gi] : -1;
+									logGlobal->info("Refresh: FOUND group=%d candidateGroup=%d begin=%d candidateRarity=%d bonusRarity=%d",
+										static_cast<int>(group), static_cast<int>(gi),
+										static_cast<int>(candidateStart), static_cast<int>(candidateRarity),
+										(candidateStart < latest.size()) ? static_cast<int>(latest[candidateStart].roguelikeRarity) : -1);
+									usedPoolGroups.insert(gi);
+									groupDisplayStart[group] = candidateStart;
+									found = true;
+									break;
+								}
+							}
+
+							if(!found && attempt == 0)
+							{
+								auto * mutableCamp = const_cast<CampaignState *>(getCampaign().get());
+								mutableCamp->appendRefreshGroups(GAME->server().campaignMap, 10, wantedRarity);
+							}
+						}
+
+						if(!found)
+							logGlobal->warn("Refresh: could not find conflict-free group");
+
+						// Update the bonus list hash BEFORE calling updateAfterStateChange,
+						// so createBonusesIcons() won't mistake the size growth from
+						// appendRefreshGroups as an ABANDON_STAGE reroll and wipe refresh state.
+						{
+							const auto & updatedBonuses = getCampaign()->scenario(GAME->server().campaignMap).travelOptions.bonusesToChoose;
+							size_t freshHash = updatedBonuses.size();
+							for(size_t hi = 0; hi < updatedBonuses.size(); ++hi)
+								freshHash ^= std::hash<int>{}(static_cast<int>(updatedBonuses[hi].getType())) * (hi + 1) * 2654435761u;
+							lastBonusListHash = freshHash;
+						}
+
+						activeRefreshWidgets.clear();
+						ENGINE->windows().popWindows(1);
+						updateAfterStateChange();
+						promptMissingBonusSelection();
+					});
+					window->addChild(clickArea.get(), true);
+					activeRefreshWidgets.push_back(clickArea);
+				}
+			}
+		}
+
 		ENGINE->windows().pushWindow(window);
-		logGlobal->info("Bonus prompt opened: group=%d choices=%d", static_cast<int>(group), static_cast<int>(labels.size()));
+		logGlobal->info("Bonus prompt opened: group=%d choices=%d begin=%d", static_cast<int>(group), static_cast<int>(labels.size()), static_cast<int>(begin));
 		return true;
 	}
 
@@ -2698,6 +3401,14 @@ CBonusSelection::CBonusSelection()
 			FONT_TINY, ETextAlignment::TOPLEFT, Colors::YELLOW);
 
 		stageRulesBox = std::make_shared<CTextBox>("", Rect(480, 126, 286, 80), 0, FONT_TINY, ETextAlignment::TOPLEFT, Colors::WHITE);
+
+		stageRulesClickArea = std::make_shared<LRClickableArea>(
+			Rect(480, 126, 286, 80),
+			nullptr,
+			[this]() {
+				if(!stageRulesPopupText.empty())
+					CRClickPopup::createAndPush(stageRulesPopupText);
+			});
 	}
 	else
 	{
@@ -2837,9 +3548,13 @@ CBonusSelection::CBonusSelection()
 		constexpr int PANEL_TOP    = 5;
 		constexpr int PANEL_BOTTOM = 590;
 		constexpr int VIEWPORT_H   = PANEL_BOTTOM - PANEL_TOP;
+		const int diff = std::clamp(static_cast<int>(GAME->server().si->difficulty), 0, 4);
+		const int winChance = getCampaign()->getAutoAdventureWinChance(diff);
 		heroCarryoverPanel = std::make_shared<CScrollableCarryoverWrapper>(
 			lockedHero, bonusesForPanel, Point(PANEL_TOP, PANEL_TOP), VIEWPORT_H,
-			getCampaign()->getRoguelikeLives());
+			getCampaign()->getRoguelikeLives(),
+			getCampaign()->getRoguelikeTickets(),
+			winChance);
 	}
 }
 
@@ -2849,10 +3564,11 @@ void CBonusSelection::createBonusesIcons()
 	const CampaignScenario & scenario = getCampaign()->scenario(GAME->server().campaignMap);
 	const std::vector<CampaignBonus> & bonDescs = scenario.travelOptions.bonusesToChoose;
 	groupBonuses.clear();
-	// Roguelike: 5 options per popup group. Classic H3 campaigns: always 3 options per group.
-	// Using the correct divisor avoids selectedBonuses being under-allocated for classic multi-group scenarios.
-	const size_t kOptionsPerGroup = getCampaign()->isRoguelikeCampaign() ? 5u : 3u;
-	const size_t groupCount = bonDescs.empty() ? 0 : (bonDescs.size() + kOptionsPerGroup - 1) / kOptionsPerGroup;
+	const bool isRoguelike = getCampaign()->isRoguelikeCampaign();
+	const size_t kOptionsPerGroup = isRoguelike ? 5u : 3u;
+	const size_t groupCount = isRoguelike && scenario.travelOptions.originalGroupCount > 0
+		? static_cast<size_t>(scenario.travelOptions.originalGroupCount)
+		: (bonDescs.empty() ? 0 : (bonDescs.size() + kOptionsPerGroup - 1) / kOptionsPerGroup);
 	// Build a lightweight hash of the current bonus list so we can detect when the
 	// server regenerates it (e.g. after ABANDON_STAGE) and invalidate stale picks.
 	size_t newBonusListHash = bonDescs.size();
@@ -2872,6 +3588,7 @@ void CBonusSelection::createBonusesIcons()
 	{
 		lastBonusScenario = GAME->server().campaignMap;
 		selectedBonuses.assign(groupCount, -1);
+		resetRefreshState();
 	}
 	lastBonusListHash = newBonusListHash;
 
@@ -3401,9 +4118,13 @@ void CBonusSelection::updateAfterStateChange()
 		constexpr int PANEL_TOP    = 5;
 		constexpr int PANEL_BOTTOM = 590;
 		constexpr int VIEWPORT_H   = PANEL_BOTTOM - PANEL_TOP;
+		const int diff = std::clamp(static_cast<int>(GAME->server().si->difficulty), 0, 4);
+		const int winChance = getCampaign()->getAutoAdventureWinChance(diff);
 		heroCarryoverPanel = std::make_shared<CScrollableCarryoverWrapper>(
 			lockedHero, bonusesForPanel, Point(PANEL_TOP, PANEL_TOP), VIEWPORT_H,
-			getCampaign()->getRoguelikeLives());
+			getCampaign()->getRoguelikeLives(),
+			getCampaign()->getRoguelikeTickets(),
+			winChance);
 	}
 
 	if(GAME->server().campaignBonus == -1)
@@ -3637,6 +4358,167 @@ void CBonusSelection::startMap()
 		return;
 	}
 
+	// Step 1.5: promote a temp stage rule to permanent (after first stage).
+	if(getCampaign()->isRoguelikeCampaign())
+	{
+		logGlobal->info("[PromotePicker] state=%d promotionDone=%d lastScenario=%s promotedRules=%d",
+			static_cast<int>(GAME->server().getState()),
+			getCampaign()->isStageRulePromotionDone() ? 1 : 0,
+			getCampaign()->lastScenario().has_value() ? std::to_string(getCampaign()->lastScenario()->getNum()).c_str() : "none",
+			static_cast<int>(getCampaign()->getPromotedStageRules().size()));
+	}
+	if(GAME->server().getState() != EClientState::GAMEPLAY
+		&& getCampaign()->isRoguelikeCampaign()
+		&& !getCampaign()->isStageRulePromotionDone()
+		&& getCampaign()->lastScenario().has_value())
+	{
+		const auto & prevRules = getCampaign()->getRawStageRules(*getCampaign()->lastScenario());
+		std::vector<RoguelikeStageRuleType> eligibleRules;
+		std::vector<int> eligibleIndices;
+		for(int i = 0; i < static_cast<int>(prevRules.size()); ++i)
+		{
+			if(!getCampaign()->hasPromotedStageRule(prevRules[i]))
+			{
+				eligibleRules.push_back(prevRules[i]);
+				eligibleIndices.push_back(i);
+			}
+		}
+
+		if(!eligibleRules.empty())
+		{
+			std::vector<std::string> labels;
+			labels.reserve(eligibleRules.size() + 1);
+			for(const auto & rule : eligibleRules)
+				labels.push_back(getStageRuleDisplayText(rule));
+			labels.push_back("Skip (promote nothing)");
+
+			auto window = std::make_shared<CObjectListWindow>(
+				labels,
+				nullptr,
+				"Promote a Stage Rule",
+				"Choose one temp rule to make permanent",
+				[this, eligibleRules, eligibleIndices](int index)
+				{
+					if(index >= 0 && index < static_cast<int>(eligibleRules.size()))
+					{
+						const auto promotedRule = eligibleRules[index];
+						const int ruleIdx = eligibleIndices[index];
+
+						bool needsTierChoice =
+							promotedRule == RoguelikeStageRuleType::EXTRA_RETALIATION_ALL ||
+							promotedRule == RoguelikeStageRuleType::AI_TIER4_SPEED_BUFFED;
+
+						bool needsCreatureChoice =
+							promotedRule == RoguelikeStageRuleType::ENCHANTER_ON_RECRUIT;
+
+						if(needsTierChoice)
+						{
+							std::vector<std::string> tierLabels;
+							for(int t = 1; t <= 7; ++t)
+								tierLabels.push_back("Tier " + std::to_string(t));
+
+							auto tierWindow = std::make_shared<CObjectListWindow>(
+								tierLabels, nullptr,
+								"Choose a Tier",
+								promotedRule == RoguelikeStageRuleType::EXTRA_RETALIATION_ALL
+									? "Choose which tier gets Attack Without Retaliation."
+									: "Choose which tier gets +2 Speed.",
+								[this, promotedRule, ruleIdx](int tierIdx)
+								{
+									int tier = tierIdx + 1;
+									GAME->server().sendPromoteStageRule(ruleIdx, tier);
+									auto * camp = const_cast<CampaignState *>(getCampaign().get());
+									camp->promoteStageRule(promotedRule);
+									camp->setPromotedRuleTierChoice(promotedRule, tier);
+									updateAfterStateChange();
+									startMap();
+								},
+								0
+							);
+							ENGINE->windows().pushWindow(tierWindow);
+							return;
+						}
+
+						if(needsCreatureChoice)
+						{
+							std::vector<std::string> creatureLabels;
+							std::vector<CreatureID> creatureIds;
+
+							auto * camp = const_cast<CampaignState *>(getCampaign().get());
+							const auto & persistentBonuses = camp->getPersistentBonuses();
+							for(const auto & b : persistentBonuses)
+							{
+								if(b.getType() == CampaignBonusType::MONSTER)
+								{
+									CreatureID cid = b.getValue<CampaignBonusCreatures>().creature;
+									if(cid != CreatureID::NONE && cid.toCreature())
+									{
+										creatureLabels.push_back(cid.toCreature()->getNameSingularTranslated());
+										creatureIds.push_back(cid);
+									}
+								}
+							}
+
+							if(creatureLabels.empty())
+							{
+								GAME->server().sendPromoteStageRule(ruleIdx);
+								camp->promoteStageRule(promotedRule);
+								updateAfterStateChange();
+								startMap();
+								return;
+							}
+
+							auto creatureWindow = std::make_shared<CObjectListWindow>(
+								creatureLabels, nullptr,
+								"Choose a Creature",
+								"Choose which creature type gets the Aging spell on attack.",
+								[this, promotedRule, ruleIdx, creatureIds](int creatureIdx)
+								{
+									int creatureId = creatureIds[creatureIdx].getNum();
+									GAME->server().sendPromoteStageRule(ruleIdx, creatureId);
+									auto * camp = const_cast<CampaignState *>(getCampaign().get());
+									camp->promoteStageRule(promotedRule);
+									camp->setPromotedRuleTierChoice(promotedRule, creatureId);
+									updateAfterStateChange();
+									startMap();
+								},
+								0
+							);
+							ENGINE->windows().pushWindow(creatureWindow);
+							return;
+						}
+
+						GAME->server().sendPromoteStageRule(ruleIdx);
+						auto * camp = const_cast<CampaignState *>(getCampaign().get());
+						camp->promoteStageRule(promotedRule);
+					}
+					else
+					{
+						GAME->server().sendPromoteStageRule(-1);
+						auto * camp = const_cast<CampaignState *>(getCampaign().get());
+						camp->skipStageRulePromotion();
+					}
+					updateAfterStateChange();
+					startMap();
+				},
+				0
+			);
+			window->onPopup = [eligibleRules](int idx)
+			{
+				if(idx >= 0 && idx < static_cast<int>(eligibleRules.size()))
+					CRClickPopup::createAndPush(getStageRuleDisplayText(eligibleRules[idx]));
+			};
+			ENGINE->windows().pushWindow(window);
+			return;
+		}
+		else
+		{
+			GAME->server().sendPromoteStageRule(-1);
+			auto * camp = const_cast<CampaignState *>(getCampaign().get());
+			camp->skipStageRulePromotion();
+		}
+	}
+
 	// Step 2: bonus selection (all stages).
 	if(GAME->server().getState() != EClientState::GAMEPLAY)
 	{
@@ -3672,7 +4554,7 @@ void CBonusSelection::startMap()
 		const auto & bonuses = getCampaign()->scenario(GAME->server().campaignMap).travelOptions.bonusesToChoose;
 		int bonusIdNeedingHeroPick = -1;
 		CampaignBonusExtraHeroFixedChoice heroPickBonus;
-		int bonusIdNeedingCreaturePick = -1;
+		std::vector<int> creaturePickBonusIds;
 		std::vector<std::pair<int, CampaignBonusType>> tierPickBonuses; // {bonusIndex, type}
 		for(const int bid : selectedBonusIds)
 		{
@@ -3684,7 +4566,7 @@ void CBonusSelection::startMap()
 				heroPickBonus = b.getValue<CampaignBonusExtraHeroFixedChoice>();
 			}
 			if(b.getType() == CampaignBonusType::DOUBLE_CREATURE_STACK)
-				bonusIdNeedingCreaturePick = bid;
+				creaturePickBonusIds.push_back(bid);
 			if(b.getType() == CampaignBonusType::DOUBLE_CREATURE_GROWTH
 			   || b.getType() == CampaignBonusType::DOUBLE_TOWN_CREATURES
 			   || b.getType() == CampaignBonusType::DOUBLE_CREATURE_BUFF
@@ -3711,12 +4593,24 @@ void CBonusSelection::startMap()
 			std::map<int, CreatureID> extraCreatureChoices,
 			std::map<int, int32_t> extraTierChoices)
 		{
+			const int32_t cumulativeGold = refreshSpentGold + prevRefreshCostGold;
+			const int32_t cumulativeOre  = refreshSpentOre  + prevRefreshCostOre;
+			const int32_t cumulativeWood = refreshSpentWood + prevRefreshCostWood;
+			const int64_t cumulativeExp  = refreshSpentExp  + prevRefreshCostExp;
+
 			if(isAutoAdventure)
 			{
 				pendingAutoAdventure = false;
 				pendingAutoAdventureFallback = false;
-				if(!extraHeroChoices.empty() || !extraCreatureChoices.empty() || !extraTierChoices.empty())
-					GAME->server().setCampaignBonuses(selectedBonusIds, extraHeroChoices, extraCreatureChoices, extraTierChoices);
+				if(!extraHeroChoices.empty() || !extraCreatureChoices.empty() || !extraTierChoices.empty()
+					|| cumulativeGold != 0 || cumulativeOre != 0 || cumulativeWood != 0 || cumulativeExp != 0)
+				{
+					logGlobal->info("setCampaignBonuses (auto-adv): cumulative refresh g=%d o=%d w=%d e=%lld (stage: g=%d o=%d w=%d e=%lld)",
+						cumulativeGold, cumulativeOre, cumulativeWood, static_cast<long long>(cumulativeExp),
+						refreshSpentGold, refreshSpentOre, refreshSpentWood, static_cast<long long>(refreshSpentExp));
+					GAME->server().setCampaignBonuses(selectedBonusIds, extraHeroChoices, extraCreatureChoices, extraTierChoices,
+						cumulativeGold, cumulativeOre, cumulativeWood, cumulativeExp);
+				}
 				buttonStart->block(true);
 				buttonBack->block(true);
 				GAME->server().sendAutoAdventure(selectedBonusIds, isFallback);
@@ -3724,7 +4618,13 @@ void CBonusSelection::startMap()
 			}
 
 			if(!selectedBonusIds.empty())
-				GAME->server().setCampaignBonuses(selectedBonusIds, extraHeroChoices, extraCreatureChoices, extraTierChoices);
+			{
+				logGlobal->info("setCampaignBonuses (manual): cumulative refresh g=%d o=%d w=%d e=%lld (stage: g=%d o=%d w=%d e=%lld)",
+					cumulativeGold, cumulativeOre, cumulativeWood, static_cast<long long>(cumulativeExp),
+					refreshSpentGold, refreshSpentOre, refreshSpentWood, static_cast<long long>(refreshSpentExp));
+				GAME->server().setCampaignBonuses(selectedBonusIds, extraHeroChoices, extraCreatureChoices, extraTierChoices,
+					cumulativeGold, cumulativeOre, cumulativeWood, cumulativeExp);
+			}
 			refreshBonusSummary();
 			if(!GAME->server().validateGameStart())
 				return;
@@ -3903,16 +4803,22 @@ void CBonusSelection::startMap()
 			(*showTierPickerChainPtr)(std::move(h), std::move(c), std::move(t), idx);
 		};
 
-		// ── Creature stack picker lambda (used after hero pick or standalone) ──
-		auto showCreaturePicker = [this, bonusIdNeedingCreaturePick, showTierPickerChain,
-			&bonuses, selectedBonusIds](
-			std::map<int, HeroTypeID> heroChoices)
+		// ── Creature stack picker chain (handles multiple DOUBLE_CREATURE_STACK) ──
+		using CreaturePickerFn = std::function<void(std::map<int, HeroTypeID>, std::map<int, CreatureID>, size_t)>;
+		auto showCreaturePickerChainPtr = std::make_shared<CreaturePickerFn>();
+		*showCreaturePickerChainPtr = [this, creaturePickBonusIds, showTierPickerChain,
+			&bonuses, selectedBonusIds, showCreaturePickerChainPtr](
+			std::map<int, HeroTypeID> heroChoices,
+			std::map<int, CreatureID> creatureChoices,
+			size_t pickIdx)
 		{
-			if(bonusIdNeedingCreaturePick < 0)
+			if(pickIdx >= creaturePickBonusIds.size())
 			{
-				showTierPickerChain(heroChoices, {}, {}, 0);
+				showTierPickerChain(heroChoices, creatureChoices, {}, 0);
 				return;
 			}
+			const int currentBonusId = creaturePickBonusIds[pickIdx];
+
 			std::vector<std::string> creatureNames;
 			std::vector<CreatureID> creatureIds;
 			std::vector<std::shared_ptr<IImage>> creatureImages;
@@ -3931,7 +4837,22 @@ void CBonusSelection::startMap()
 				}
 
 				const auto * heroType = lockedHero.toHeroType();
-				const auto army = projectArmy(heroType, allBonuses, fixedArmy);
+				auto army = projectArmy(heroType, allBonuses, fixedArmy);
+				if(getCampaign()->hasBuiltInRule(RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY))
+				{
+					army.clear();
+					int dragonCount = 1;
+					for(const auto & b : allBonuses)
+					{
+						if(b.getType() == CampaignBonusType::MONSTER)
+						{
+							const auto & m = b.getValue<CampaignBonusCreatures>();
+							if(m.creature == CreatureID::AZURE_DRAGON)
+								dragonCount += m.amount;
+						}
+					}
+					army.emplace_back(CreatureID::AZURE_DRAGON, dragonCount);
+				}
 				for(const auto & [cid, count] : army)
 				{
 					const auto * cre = cid.toCreature();
@@ -3946,23 +4867,29 @@ void CBonusSelection::startMap()
 			}
 			if(creatureNames.empty())
 			{
-				showTierPickerChain(heroChoices, {}, {}, 0);
+				showTierPickerChain(heroChoices, creatureChoices, {}, 0);
 				return;
 			}
+			const std::string title = (creaturePickBonusIds.size() > 1)
+				? "Double Creature Stack (" + std::to_string(pickIdx + 1) + "/" + std::to_string(creaturePickBonusIds.size()) + ")"
+				: "Double Creature Stack";
 			auto window = std::make_shared<CObjectListWindow>(
-				creatureNames, nullptr,
-				"Double Creature Stack",
+				creatureNames, nullptr, title,
 				"Choose which creature stack to double.",
-				[bonusIdNeedingCreaturePick, creatureIds, heroChoices, showTierPickerChain](int index)
+				[currentBonusId, creatureIds, heroChoices, creatureChoices, pickIdx, showCreaturePickerChainPtr](int index) mutable
 				{
-					std::map<int, CreatureID> creatureChoices;
 					if(index >= 0 && index < static_cast<int>(creatureIds.size()))
-						creatureChoices[bonusIdNeedingCreaturePick] = creatureIds[index];
-					showTierPickerChain(heroChoices, creatureChoices, {}, 0);
+						creatureChoices[currentBonusId] = creatureIds[index];
+					(*showCreaturePickerChainPtr)(heroChoices, creatureChoices, pickIdx + 1);
 				},
 				0, creatureImages);
 			window->disableCancel();
 			ENGINE->windows().pushWindow(window);
+		};
+		auto showCreaturePicker = [showCreaturePickerChainPtr](
+			std::map<int, HeroTypeID> heroChoices)
+		{
+			(*showCreaturePickerChainPtr)(std::move(heroChoices), {}, 0);
 		};
 
 		// ── EXTRA_HERO_FIXED_CHOICE: show hero picker if needed ───────────
@@ -3991,13 +4918,25 @@ void CBonusSelection::startMap()
 					showCreaturePicker(choices);
 				},
 				0, heroImages);
+			window->onPopup = [heroPickBonus](int idx)
+			{
+				if(idx < 0 || idx >= 5 || !heroPickBonus.candidates[idx].hasValue())
+					return;
+				const HeroTypeID heroId = heroPickBonus.candidates[idx];
+				const auto * hero = heroId.toHeroType();
+				auto comp = std::make_shared<CComponent>(ComponentType::HERO_PORTRAIT, heroId);
+				std::string text = hero->getNameTranslated()
+					+ "\n\n" + hero->getSpecialtyNameTranslated()
+					+ ": " + hero->getSpecialtyDescriptionTranslated();
+				CRClickPopup::createAndPush(text, comp);
+			};
 			window->disableCancel();
 			ENGINE->windows().pushWindow(window);
 			return;
 		}
 
 		// ── Creature stack picker (no hero picker needed) ────────────────
-		if(bonusIdNeedingCreaturePick >= 0)
+		if(!creaturePickBonusIds.empty())
 		{
 			showCreaturePicker({});
 			return;
@@ -4015,6 +4954,16 @@ void CBonusSelection::startMap()
 		{
 			pendingAutoAdventure = false;
 			pendingAutoAdventureFallback = false;
+			const int32_t cumG = refreshSpentGold + prevRefreshCostGold;
+			const int32_t cumO = refreshSpentOre  + prevRefreshCostOre;
+			const int32_t cumW = refreshSpentWood + prevRefreshCostWood;
+			const int64_t cumE = refreshSpentExp  + prevRefreshCostExp;
+			if(!selectedBonusIds.empty() || cumG != 0 || cumO != 0 || cumW != 0 || cumE != 0)
+			{
+				logGlobal->info("setCampaignBonuses (auto-adv-direct): cumulative refresh g=%d o=%d w=%d e=%lld",
+					cumG, cumO, cumW, static_cast<long long>(cumE));
+				GAME->server().setCampaignBonuses(selectedBonusIds, {}, {}, {}, cumG, cumO, cumW, cumE);
+			}
 			buttonStart->block(true);
 			buttonBack->block(true);
 			GAME->server().sendAutoAdventure(selectedBonusIds, isFallback);

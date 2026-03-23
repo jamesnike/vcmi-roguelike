@@ -135,9 +135,14 @@ struct DLL_LINKAGE LobbyCampaignAction : public CLobbyPackToPropagate
 		APPLY_ARMY_OVERFLOW_RESOLUTION = 5, // batch: remove some bonuses + add EXCLUDE_CREATURE entries
 		AUTO_ADVENTURE = 6, // roguelike: skip stage via probability roll (lobby-only, no gameplay required)
 		AUTO_ADVENTURE_INGAME = 7, // roguelike: skip stage via probability roll from in-game adventure options
+		USE_COMPLETION_TICKET = 8, // roguelike: consume a ticket to instantly win current stage
+		PROMOTE_STAGE_RULE = 9, // roguelike: promote a temp stage rule to permanent (or skip with ruleIndex -1)
+		USE_COMPLETION_TICKET_LOBBY = 10, // roguelike: consume a ticket to auto-win from lobby (auto-adventure fallback)
 	} action = EAction::NONE;
 
 	int bonusIndex = -1; // used by REMOVE_PERSISTENT_BONUS
+	int promoteRuleIndex = -1; // used by PROMOTE_STAGE_RULE: index into previous stage's raw rules, -1 = skip
+	int promoteRuleTierChoice = -1; // used by PROMOTE_STAGE_RULE: tier/creature choice for rules that require selection
 
 	// used by APPLY_ARMY_OVERFLOW_RESOLUTION
 	std::vector<int> removeBonusIndices;
@@ -162,6 +167,8 @@ struct DLL_LINKAGE LobbyCampaignAction : public CLobbyPackToPropagate
 		h & autoAdventureBonusIds;
 		h & autoAdventureFallbackToManual;
 		h & autoAdventureForceDefeat;
+		h & promoteRuleIndex;
+		h & promoteRuleTierChoice;
 	}
 };
 
@@ -285,6 +292,11 @@ struct DLL_LINKAGE LobbySetCampaignBonus : public CLobbyPackToServer
 	// this maps that bonus index to the chosen tier (1-7).
 	std::map<int, int32_t> extraTierChoiceByIndex;
 
+	int32_t refreshCostGold = 0;
+	int32_t refreshCostOre = 0;
+	int32_t refreshCostWood = 0;
+	int64_t refreshCostExp = 0;
+
 	void visitTyped(ICPackVisitor & visitor) override;
 
 	template <typename Handler> void serialize(Handler &h)
@@ -297,6 +309,13 @@ struct DLL_LINKAGE LobbySetCampaignBonus : public CLobbyPackToServer
 		{
 			h & extraCreatureChoiceByIndex;
 			h & extraTierChoiceByIndex;
+		}
+		if(h.version >= ESerializationVersion::ROGUELIKE_REFRESH_BONUSES)
+		{
+			h & refreshCostGold;
+			h & refreshCostOre;
+			h & refreshCostWood;
+			h & refreshCostExp;
 		}
 	}
 };

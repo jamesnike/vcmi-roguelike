@@ -174,6 +174,51 @@ const StartInfo * CGameInfoCallback::getInitialStartInfo() const
 	return gameState().getInitialStartInfo();
 }
 
+EDailyEventType CGameInfoCallback::getCurrentDailyEvent() const
+{
+	return gameState().currentDailyEvent;
+}
+
+int32_t CGameInfoCallback::getDailyEventParam() const
+{
+	return gameState().dailyEventParam;
+}
+
+int32_t CGameInfoCallback::getAICeaseFireUntilDay() const
+{
+	return gameState().aiCeaseFireUntilDay;
+}
+
+int32_t CGameInfoCallback::getAIPortalBanUntilDay() const
+{
+	return gameState().aiPortalBanUntilDay;
+}
+
+int32_t CGameInfoCallback::getAIMineBanUntilDay() const
+{
+	return gameState().aiMineBanUntilDay;
+}
+
+bool CGameInfoCallback::hasRoguelikeStageRule(RoguelikeStageRuleType rule) const
+{
+	auto * campState = gameState().getStartInfo()->campState.get();
+	if(!campState || !campState->isRoguelikeCampaign())
+		return false;
+	auto currentScenario = campState->currentScenario();
+	if(!currentScenario)
+		return false;
+	const auto & rules = campState->getStageRules(*currentScenario);
+	return std::find(rules.begin(), rules.end(), rule) != rules.end();
+}
+
+bool CGameInfoCallback::hasRoguelikePermStageRule(RoguelikeStageRuleType rule) const
+{
+	auto * campState = gameState().getStartInfo()->campState.get();
+	if(!campState || !campState->isRoguelikeCampaign())
+		return false;
+	return campState->hasPromotedStageRule(rule);
+}
+
 int32_t CGameInfoCallback::getSpellCost(const spells::Spell * sp, const CGHeroInstance * caster) const
 {
 	ERROR_RET_VAL_IF(!canGetFullInfo(caster), "Cannot get info about caster!", -1);
@@ -579,6 +624,14 @@ EBuildingState CGameInfoCallback::canBuildStructure( const CGTownInstance *t, Bu
 	if(vstd::contains(t->forbiddenBuildings, ID))
 		return EBuildingState::FORBIDDEN; //forbidden
 
+	// Free Architect campaign rule: dwellings bypass all prerequisite checks (human only)
+	const auto * si = getStartInfo();
+	const auto * ownerState = getPlayerState(t->tempOwner, false);
+	const bool noDwellingPrereqs = ID.isDwelling()
+		&& si && si->campState
+		&& si->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::NO_DWELLING_PREREQUISITES)
+		&& ownerState && ownerState->isHuman();
+
 	auto possiblyNotBuiltTest = [&](const BuildingID & id) -> bool
 	{
 		return ((id == BuildingID::CAPITOL) ? true : !t->hasBuilt(id));
@@ -589,7 +642,7 @@ EBuildingState CGameInfoCallback::canBuildStructure( const CGTownInstance *t, Bu
 		return !vstd::contains(t->forbiddenBuildings, id);
 	};
 
-	if (!t->genBuildingRequirements(ID, true).satisfiable(allowedTest, possiblyNotBuiltTest))
+	if (!noDwellingPrereqs && !t->genBuildingRequirements(ID, true).satisfiable(allowedTest, possiblyNotBuiltTest))
 		return EBuildingState::FORBIDDEN;
 
 	if(ID == BuildingID::CAPITOL)
@@ -597,7 +650,6 @@ EBuildingState CGameInfoCallback::canBuildStructure( const CGTownInstance *t, Bu
 		const PlayerState *ps = getPlayerState(t->tempOwner, false);
 		if(ps)
 		{
-			const auto * si = getStartInfo();
 			const bool isRoguelike = si && si->campState && si->campState->isRoguelikeCampaign();
 			const int32_t startID = isRoguelike ? si->campState->getRoguelikeStartingTownObjectID() : -1;
 
@@ -626,7 +678,7 @@ EBuildingState CGameInfoCallback::canBuildStructure( const CGTownInstance *t, Bu
 		return t->hasBuilt(id);
 	};
 
-	if (!t->genBuildingRequirements(ID).test(buildTest))
+	if (!noDwellingPrereqs && !t->genBuildingRequirements(ID).test(buildTest))
 		return EBuildingState::PREREQUIRES;
 
 	{

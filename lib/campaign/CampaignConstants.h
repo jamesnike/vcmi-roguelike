@@ -80,11 +80,15 @@ enum class CampaignBonusType : int8_t
 	DOUBLE_TOWN_CREATURES,  // roguelike only: double in-town creature count for one tier; once per campaign
 	DOUBLE_CREATURE_BUFF,   // roguelike only: double all creature stat buffs for one tier; once per campaign
 	DOUBLE_INCOME,          // roguelike only: double gold or resource income percentage; once per campaign
-	DOUBLE_STARTING_GOLD,   // roguelike only: double accumulated starting gold bonus; once per campaign
+	DOUBLE_STARTING_GOLD,   // roguelike only: DEPRECATED — kept as placeholder for save compatibility (variant index stability)
 	DOUBLE_STARTING_RESOURCE, // roguelike only: double one starting resource bonus (player chooses); once per campaign
 	RETREAT_RECOVERY,       // roguelike only: hero recovers 50% movement & mana when re-hired after surrender/escape; once per campaign
 	EXTRA_REWARD_GROUPS,    // roguelike only: stage after next gets +N extra opening reward groups (consumed after use); Junk/Common
 	MONDAY_GOLD_RESERVE,    // roguelike only: +X% of current gold on Monday (after income); capped by town count
+	COMPLETION_TICKET,      // roguelike only: +1 completion ticket (cap 2); usable for instant stage victory
+	SPELL_SPECIALTY_ENHANCE, // roguelike only: enhance hero's spell specialty (+15% dmg or +1 buff value); up to twice per campaign
+	SKILL_SPECIALTY_ENHANCE, // roguelike only: enhance hero's secondary skill specialty; up to twice per campaign
+	BALLISTA_SPECIALTY_ENHANCE, // roguelike only: enhance ballista stats for ballista specialists; up to twice per campaign
 };
 
 VCMI_LIB_NAMESPACE_END

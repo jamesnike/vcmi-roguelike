@@ -531,7 +531,7 @@ struct CampaignBonusDoubleIncome  // variant index 42 == DOUBLE_INCOME
 	}
 };
 
-struct CampaignBonusDoubleStartingGold  // variant index 43 == DOUBLE_STARTING_GOLD
+struct CampaignBonusDoubleStartingGold  // variant index 43 — DEPRECATED placeholder for save compatibility
 {
 	template <typename Handler> void serialize(Handler &) {}
 };
@@ -549,7 +549,7 @@ struct CampaignBonusDoubleStartingResource  // variant index 44 == DOUBLE_STARTI
 	}
 };
 
-struct CampaignBonusRetreatRecovery  // variant index 45 (was 43) == RETREAT_RECOVERY
+struct CampaignBonusRetreatRecovery  // variant index 45 == RETREAT_RECOVERY
 {
 	int32_t percent = 50; // recovery percentage for movement and mana on same-day re-hire
 
@@ -562,7 +562,7 @@ struct CampaignBonusRetreatRecovery  // variant index 45 (was 43) == RETREAT_REC
 	}
 };
 
-struct CampaignBonusExtraRewardGroups  // variant index 46 (was 44) == EXTRA_REWARD_GROUPS
+struct CampaignBonusExtraRewardGroups  // variant index 46 == EXTRA_REWARD_GROUPS
 {
 	int32_t groups = 2;
 	int32_t delayStages = 1; // stages to skip before applying (0 = apply now, 1 = skip one stage)
@@ -590,6 +590,55 @@ struct CampaignBonusMondayGoldReserve  // variant index 47 == MONDAY_GOLD_RESERV
 			h & percent;
 		else
 			percent = 0;
+	}
+};
+
+struct CampaignBonusCompletionTicket  // variant index 48 == COMPLETION_TICKET
+{
+	template <typename Handler> void serialize(Handler &) {}
+};
+
+struct CampaignBonusSpellSpecialty  // variant index 49 == SPELL_SPECIALTY_ENHANCE
+{
+	HeroTypeID hero;
+	SpellID spell;
+	int32_t specialtyKind = 0; // 0=damage (SPECIAL_SPELL_LEV/SPECIFIC_SPELL_DAMAGE), 1=peculiar, 2=add_value
+	int32_t addInfo = 0;       // pre-computed: 15 for damage, +/-1 for peculiar, 50% of original for add_value
+
+	template <typename Handler> void serialize(Handler & h)
+	{
+		h & hero;
+		h & spell;
+		h & specialtyKind;
+		h & addInfo;
+	}
+};
+
+struct CampaignBonusSkillSpecialty  // variant index 50 == SKILL_SPECIALTY_ENHANCE
+{
+	HeroTypeID hero;
+	SecondarySkill skill;
+	int32_t enhanceValue = 0; // flat bonus added to the skill's primary effect
+
+	template <typename Handler> void serialize(Handler & h)
+	{
+		h & hero;
+		h & skill;
+		h & enhanceValue;
+	}
+};
+
+struct CampaignBonusBallistaSpecialty  // variant index 51 == BALLISTA_SPECIALTY_ENHANCE
+{
+	HeroTypeID hero;
+	int32_t atkBonus = 3;
+	int32_t defBonus = 3;
+
+	template <typename Handler> void serialize(Handler & h)
+	{
+		h & hero;
+		h & atkBonus;
+		h & defBonus;
 	}
 };
 
@@ -639,11 +688,15 @@ class CampaignBonus
 		CampaignBonusDoubleTownCreatures,    // index 40 == DOUBLE_TOWN_CREATURES (roguelike only)
 		CampaignBonusDoubleCreatureBuff,     // index 41 == DOUBLE_CREATURE_BUFF (roguelike only)
 		CampaignBonusDoubleIncome,           // index 42 == DOUBLE_INCOME (roguelike only)
-		CampaignBonusDoubleStartingGold,     // index 43 == DOUBLE_STARTING_GOLD (roguelike only)
+		CampaignBonusDoubleStartingGold,     // index 43 == DOUBLE_STARTING_GOLD (DEPRECATED placeholder)
 		CampaignBonusDoubleStartingResource, // index 44 == DOUBLE_STARTING_RESOURCE (roguelike only)
 		CampaignBonusRetreatRecovery,        // index 45 == RETREAT_RECOVERY (roguelike only)
 		CampaignBonusExtraRewardGroups,      // index 46 == EXTRA_REWARD_GROUPS (roguelike only)
-		CampaignBonusMondayGoldReserve>;     // index 47 == MONDAY_GOLD_RESERVE (roguelike only)
+		CampaignBonusMondayGoldReserve,      // index 47 == MONDAY_GOLD_RESERVE (roguelike only)
+		CampaignBonusCompletionTicket,       // index 48 == COMPLETION_TICKET (roguelike only)
+		CampaignBonusSpellSpecialty,         // index 49 == SPELL_SPECIALTY_ENHANCE (roguelike only)
+		CampaignBonusSkillSpecialty,         // index 50 == SKILL_SPECIALTY_ENHANCE (roguelike only)
+		CampaignBonusBallistaSpecialty>;     // index 51 == BALLISTA_SPECIALTY_ENHANCE (roguelike only)
 
 	Variant data;
 
@@ -703,7 +756,10 @@ public:
 		   type == CampaignBonusType::CREATURE_ATK_BUFF ||
 		   type == CampaignBonusType::DOUBLE_PRIMARY_SKILL ||
 		   type == CampaignBonusType::DOUBLE_HERO_EXP ||
-		   type == CampaignBonusType::DOUBLE_CREATURE_STACK;
+		   type == CampaignBonusType::DOUBLE_CREATURE_STACK ||
+		   type == CampaignBonusType::SPELL_SPECIALTY_ENHANCE ||
+		   type == CampaignBonusType::SKILL_SPECIALTY_ENHANCE ||
+		   type == CampaignBonusType::BALLISTA_SPECIALTY_ENHANCE;
 	}
 
 	CampaignBonusType getType() const

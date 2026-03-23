@@ -11,6 +11,7 @@
 #include "../StdInc.h"
 #include "../Engine/Nullkiller.h"
 #include "../../../lib/mapObjects/MapObjects.h"
+#include "../../../lib/CPlayerState.h"
 #include "../../../lib/IGameSettings.h"
 #include "../../../lib/spells/ISpellMechanics.h"
 #include "../../../lib/spells/adventure/TownPortalEffect.h"
@@ -256,7 +257,9 @@ bool HeroManager::canRecruitHero(const CGTownInstance * town) const
 	if(!town || !townHasFreeTavern(town))
 		return false;
 
-	if(cb->getResourceAmount(EGameResID::GOLD) < GameConstants::HERO_GOLD_COST)
+	const auto * ps = cb->getPlayerState(ai->playerID);
+	const int hireCost = GameConstants::HERO_GOLD_COST * (1 << ps->heroHiresThisDay);
+	if(cb->getResourceAmount(EGameResID::GOLD) < hireCost)
 		return false;
 
 	if(heroCapReached())

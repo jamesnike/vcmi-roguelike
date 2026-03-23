@@ -331,6 +331,8 @@ private:
 	void levelUpAutomatically(IGameRandomizer & gameRandomizer);
 	void attachCommanderToArmy();
 
+	friend class CGameStateCampaign;
+
 public:
 	std::string getHeroTypeName() const;
 	void setHeroTypeName(const std::string & identifier);

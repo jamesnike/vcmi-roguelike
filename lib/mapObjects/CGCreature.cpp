@@ -343,6 +343,9 @@ void CGCreature::setPropertyDer(ObjProperty what, ObjPropertyID identifier)
 
 int CGCreature::takenAction(const CGHeroInstance *h, bool allowJoin) const
 {
+	if (cb && cb->gameState().currentDailyEvent == EDailyEventType::DIPLOMACY_DAY)
+		return JOIN_FOR_FREE;
+
 	//calculate relative strength of hero and creatures armies
 	double relStrength = static_cast<double>(h->getValueForDiplomacy()) / getArmyStrength();
 

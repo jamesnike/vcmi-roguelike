@@ -65,6 +65,10 @@ static const std::map<std::string, CampaignBonusType> bonusTypeMap = {
 	{"doubleStartingResource", CampaignBonusType::DOUBLE_STARTING_RESOURCE},
 	{"retreatRecovery",      CampaignBonusType::RETREAT_RECOVERY},
 	{"mondayGoldReserve",    CampaignBonusType::MONDAY_GOLD_RESERVE},
+	{"completionTicket",     CampaignBonusType::COMPLETION_TICKET},
+	{"spellSpecialtyEnhance", CampaignBonusType::SPELL_SPECIALTY_ENHANCE},
+	{"skillSpecialtyEnhance", CampaignBonusType::SKILL_SPECIALTY_ENHANCE},
+	{"ballistaSpecialtyEnhance", CampaignBonusType::BALLISTA_SPECIALTY_ENHANCE},
 };
 
 static const std::map<std::string, HeroTypeID> heroSpecialMap = {

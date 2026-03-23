@@ -41,10 +41,14 @@ namespace AIPathfinding
 	{
 		options.canUseCast = true;
 		options.allowLayerTransitioningAfterBattle = true;
-		options.useTeleportWhirlpool = true;
-		options.forceUseTeleportWhirlpool = true;
-		options.useTeleportOneWay = aiNk->settings->isOneWayMonolithUsageAllowed();
-		options.useTeleportOneWayRandom = aiNk->settings->isOneWayMonolithUsageAllowed();
+
+		int32_t portalBan = aiNk->cc->getAIPortalBanUntilDay();
+		bool portalsBlocked = (portalBan > 0 && aiNk->cc->getDate(Date::DAY) <= portalBan);
+
+		options.useTeleportWhirlpool = !portalsBlocked;
+		options.forceUseTeleportWhirlpool = !portalsBlocked;
+		options.useTeleportOneWay = !portalsBlocked && aiNk->settings->isOneWayMonolithUsageAllowed();
+		options.useTeleportOneWayRandom = !portalsBlocked && aiNk->settings->isOneWayMonolithUsageAllowed();
 	}
 
 	AIPathfinderConfig::~AIPathfinderConfig() = default;

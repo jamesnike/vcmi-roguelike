@@ -21,6 +21,7 @@
 #include "../entities/hero/CHero.h"
 #include "../entities/hero/CHeroClass.h"
 #include "../entities/artifact/CArtHandler.h"
+#include "../bonuses/BonusParameters.h"
 #include "../texts/CGeneralTextHandler.h"
 #include "../mapping/CMapService.h"
 #include "../mapping/CMapInfo.h"
@@ -84,6 +85,52 @@ RoguelikeBonusRarity rollRarity(CRandomGenerator & rng, ui8 difficulty)
 	return RoguelikeBonusRarity::LEGENDARY;
 }
 
+// Artifact price tier for roguelike bonus weighting.
+// If the H3 artifact class is Relic, force tier 3 regardless of gold value.
+static int artPriceTier(const CArtifact * art)
+{
+	if(art->aClass == EArtifactClass::ART_RELIC)
+		return 3;
+	const uint32_t p = art->getPrice();
+	if(p <  3000) return 0;
+	if(p <  8000) return 1;
+	if(p < 15000) return 2;
+	return 3;
+}
+
+// Returns the base weight for a given artifact tier at a given rarity (0–5).
+// Zero means the tier is not allowed at that rarity.
+static int artTierWeightAtRarity(int tier, int rarity)
+{
+	switch(rarity)
+	{
+		case 1:
+			if(tier == 0) return 1;
+			break;
+		case 2:
+			if(tier == 0) return 6;
+			if(tier == 1) return 1;
+			break;
+		case 3:
+			if(tier == 0) return 4;
+			if(tier == 1) return 3;
+			if(tier == 2) return 1;
+			break;
+		case 4:
+			if(tier == 0) return 1;
+			if(tier == 1) return 3;
+			if(tier == 2) return 3;
+			break;
+		case 5:
+			if(tier == 1) return 2;
+			if(tier == 2) return 3;
+			if(tier == 3) return 1;
+			break;
+		default: break;
+	}
+	return 0;
+}
+
 // Category identifiers — each popup shows exactly one bonus per category.
 enum class BonusCategory : int
 {
@@ -118,8 +165,8 @@ enum class BonusCategory : int
 	REVEAL_AI_STATS        = 28, // Rare/Epic/Legendary; reveals AI hero primary skills on right-click; once per campaign
 	MOVEMENT_CAP           = 29, // Legendary only; raises carry-over movement cap from 4000→5000; once per campaign
 	EXTRA_HERO_MOVEMENT    = 30, // extra hero inherits main hero movement bonuses; once per campaign; requires EXTRA_HERO
-	CREATURE_DEF_BUFF      = 31, // Common+; +defense OR +HP for all your tier-T creatures (50/50)
-	CREATURE_ATK_BUFF      = 32, // Common+; +attack OR +damage for all your tier-T creatures (50/50)
+	CREATURE_DEF_BUFF      = 31, // Junk+; +defense OR +HP for all your tier-T creatures (50/50)
+	CREATURE_ATK_BUFF      = 32, // Junk+; +attack OR +damage for all your tier-T creatures (50/50)
 	EXTRA_HERO_EXTRA_BUILD = 33, // Epic/Legendary; extra hero grants +1 building/day in starting town; requires EXTRA_HERO_BUILD
 	EXTRA_HERO_RECRUIT_DISCOUNT = 34, // Epic/Legendary; extra hero grants 10% recruit cost reduction in starting town; requires EXTRA_HERO_BUILD
 	DOUBLE_ATK             = 35, // double hero base Attack; once per campaign
@@ -132,12 +179,17 @@ enum class BonusCategory : int
 	DOUBLE_TOWN_CREATURES  = 42, // double in-town creature count for one tier; once per campaign
 	DOUBLE_CREATURE_BUFF   = 43, // double all creature stat buffs for one tier; once per campaign
 	DOUBLE_INCOME          = 44, // double gold or resource income percentage; once per campaign
-	DOUBLE_STARTING_GOLD   = 45, // double accumulated starting gold bonus; once per campaign
-	DOUBLE_STARTING_RESOURCE = 46, // double one starting resource bonus (player chooses); once per campaign
-	RETREAT_RECOVERY       = 47, // hero recovers 50% movement & mana when re-hired after surrender/escape; once per campaign
-	EXTRA_REWARD_GROUPS    = 48, // Junk/Common; stage after next gets +2 extra opening reward groups; consumed after use
-	MONDAY_GOLD_RESERVE   = 49, // +X% of current gold on Monday (after income); trigger count capped by owned town count
-	COUNT                  = 50,
+	DOUBLE_STARTING_RESOURCE = 45, // double one starting resource bonus (player chooses); once per campaign
+	RETREAT_RECOVERY       = 46, // hero recovers 50% movement & mana when re-hired after surrender/escape; once per campaign
+	EXTRA_REWARD_GROUPS    = 47, // Junk/Common; stage after next gets +2 extra opening reward groups; consumed after use
+	MONDAY_GOLD_RESERVE   = 48, // +X% of current gold on Monday (after income); trigger count capped by owned town count
+	COMPLETION_TICKET     = 49, // +1 completion ticket (cap 2); usable for instant stage victory
+	SPELL_SPECIALTY       = 50, // Uncommon+; enhance hero spell specialty; up to twice per campaign
+	SKILL_SPECIALTY       = 52, // Uncommon+; enhance hero secondary skill specialty; up to twice per campaign
+	BALLISTA_SPECIALTY    = 53, // Uncommon+; enhance ballista for ballista specialists; up to twice per campaign
+	DRAGON_DEF_BUFF       = 54, // Epic/Legendary; Azure Dragon +15 DEF & +150 HP; requires AZURE_DRAGON_ONLY; 3%
+	DRAGON_ATK_BUFF       = 55, // Epic/Legendary; Azure Dragon +15 ATK & +40 DMG; requires AZURE_DRAGON_ONLY; 3%
+	COUNT                  = 56,
 };
 
 // Buildings eligible per rarity tier.
@@ -225,12 +277,12 @@ static const std::array<std::vector<GrowthOption>, 6> GROWTH_OPTS = {{
 	{{ {8, 1}, {4, 2} }},
 	// Common:     +14/wk Tier 1  OR  +8/wk Tier 2  OR  +4/wk Tier 3
 	{{ {14, 1}, {8, 2}, {4, 3} }},
-	// Uncommon:   +12/wk Tier 2  OR  +8/wk Tier 3  OR  +4/wk Tier 4
-	{{ {12, 2}, {8, 3}, {4, 4} }},
-	// Rare:       +10/wk Tier 3  OR  +6/wk Tier 4  OR  +4/wk Tier 5
-	{{ {10, 3}, {6, 4}, {4, 5} }},
-	// Epic:       +9/wk Tier 4  OR  +6/wk Tier 5  OR  +3/wk Tier 6
-	{{ {9, 4}, {6, 5}, {3, 6} }},
+	// Uncommon:   +20/wk Tier 1  OR  +12/wk Tier 2  OR  +8/wk Tier 3  OR  +4/wk Tier 4
+	{{ {20, 1}, {12, 2}, {8, 3}, {4, 4} }},
+	// Rare:       +15/wk Tier 2  OR  +10/wk Tier 3  OR  +6/wk Tier 4  OR  +4/wk Tier 5
+	{{ {15, 2}, {10, 3}, {6, 4}, {4, 5} }},
+	// Epic:       +12/wk Tier 3  OR  +9/wk Tier 4  OR  +6/wk Tier 5  OR  +3/wk Tier 6
+	{{ {12, 3}, {9, 4}, {6, 5}, {3, 6} }},
 	// Legendary:  +8/wk Tier 5  OR  +5/wk Tier 6  OR  +2/wk Tier 7
 	{{ {8, 5}, {5, 6}, {2, 7} }},
 }};
@@ -273,7 +325,8 @@ static const std::array<std::vector<TownCreatureOption>, 6> TOWN_CREATURE_OPTS =
 // Common = Tier 1–3, Uncommon = Tier 1–4, Rare = Tier 2–5, Epic = Tier 3–6, Legendary = Tier 4–7.
 struct CreatureDefBuffOption { int tier; int defense; int hp; };
 static const std::array<std::vector<CreatureDefBuffOption>, 6> CREATURE_DEF_BUFF_OPTS = {{
-	{{}}, // Junk: not available
+	// Junk
+	{{ {1,1,1} }},
 	// Common
 	{{ {1,1,1}, {2,1,2}, {3,1,4} }},
 	// Uncommon
@@ -283,7 +336,7 @@ static const std::array<std::vector<CreatureDefBuffOption>, 6> CREATURE_DEF_BUFF
 	// Epic
 	{{ {3,2,6}, {4,3,8}, {5,4,12}, {6,5,16} }},
 	// Legendary
-	{{ {4,4,9}, {5,5,13}, {6,6,18}, {7,8,30} }},
+	{{ {4,4,9}, {5,5,13}, {6,6,18}, {7,10,50} }},
 }};
 
 // Creature offensive buff options per rarity.
@@ -292,7 +345,8 @@ static const std::array<std::vector<CreatureDefBuffOption>, 6> CREATURE_DEF_BUFF
 // Common = Tier 1–3, Uncommon = Tier 1–4, Rare = Tier 2–5, Epic = Tier 3–6, Legendary = Tier 4–7.
 struct CreatureAtkBuffOption { int tier; int attack; int damage; };
 static const std::array<std::vector<CreatureAtkBuffOption>, 6> CREATURE_ATK_BUFF_OPTS = {{
-	{{}}, // Junk: not available
+	// Junk
+	{{ {1,1,1} }},
 	// Common
 	{{ {1,1,1}, {2,1,2}, {3,1,3} }},
 	// Uncommon
@@ -302,7 +356,7 @@ static const std::array<std::vector<CreatureAtkBuffOption>, 6> CREATURE_ATK_BUFF
 	// Epic
 	{{ {3,2,6}, {4,3,7}, {5,4,8}, {6,5,9} }},
 	// Legendary
-	{{ {4,4,9}, {5,5,10}, {6,6,11}, {7,8,15} }},
+	{{ {4,4,9}, {5,5,10}, {6,6,11}, {7,10,25} }},
 }};
 
 // Per-category inclusion probability (0–100) for the main-pass shuffle pool.
@@ -357,21 +411,28 @@ static const std::array<int, static_cast<int>(BonusCategory::COUNT)> CATEGORY_IN
 	 6, // DOUBLE_TOWN_CREATURES  (per-rarity: 1/2/3/4/5/6 %; once per campaign)
 	 6, // DOUBLE_CREATURE_BUFF   (per-rarity: 1/2/3/4/5/6 %; once per campaign)
 	 6, // DOUBLE_INCOME          (per-rarity: 1/2/3/4/5/6 %; once per campaign)
-	 6, // DOUBLE_STARTING_GOLD   (per-rarity: same as other doubling bonuses; once per campaign)
 	 6, // DOUBLE_STARTING_RESOURCE (per-rarity: same as other doubling bonuses; once per campaign)
 	 3, // RETREAT_RECOVERY       ( 3 % chance; once per campaign; hero recovers 50% move/mana on same-day re-hire)
 	10, // EXTRA_REWARD_GROUPS   (10 % chance; Junk/Common; stage after next gets +2 opening reward groups; consumed after use)
 	 6, // MONDAY_GOLD_RESERVE   ( 6 % chance; +X% of current gold on Monday; capped by town count)
+	 2, // COMPLETION_TICKET    ( 2 % chance; +1 completion ticket capped at 2; all rarities)
+	 2, // SPELL_SPECIALTY     ( 2 % chance; Uncommon+; enhance hero spell specialty; up to twice per campaign)
+	 2, // SKILL_SPECIALTY    ( 2 % chance; Uncommon+; enhance hero secondary skill specialty; up to twice per campaign)
+	 2, // BALLISTA_SPECIALTY ( 2 % chance; Uncommon+; enhance ballista for ballista specialists; up to twice per campaign)
+	20, // DRAGON_DEF_BUFF   (20 % chance; Epic/Legendary; Azure Dragon +15 DEF & +150 HP; requires AZURE_DRAGON_ONLY)
+	20, // DRAGON_ATK_BUFF   (20 % chance; Epic/Legendary; Azure Dragon +15 ATK & +40 DMG; requires AZURE_DRAGON_ONLY)
 };
 
-// Per-rarity inclusion probability for doubling bonuses (Junk…Legendary).
-static const std::array<int, 6> DOUBLE_BONUS_PROB_BY_RARITY = {1, 2, 3, 4, 3, 3};
+// Per-rarity inclusion probability for doubling bonuses (Junk…Legendary), in per-mille (‰).
+// 5 = 0.5%.  Rolled against rng.nextInt(0, 999).
+static const std::array<int, 6> DOUBLE_BONUS_PROB_BY_RARITY_PERMILLE = {5, 5, 5, 5, 5, 5};
 
 // Affinity weight categories — used to index roguelikeAffinityWeights in CampaignState.
 static constexpr int AFFINITY_CAT_PRIMARY_SKILL     = 0;
 static constexpr int AFFINITY_CAT_CREATURE_GROWTH   = 1;
 static constexpr int AFFINITY_CAT_TOWN_CREATURES    = 2;
 static constexpr int AFFINITY_CAT_CREATURE_STAT_BUFF = 3;
+static constexpr int AFFINITY_CAT_CREATURE          = 4;
 
 static constexpr int AFFINITY_BASE = 100; // default weight when no history exists
 
@@ -405,7 +466,7 @@ int weightedRandomIndex(CRandomGenerator & rng, int count, Fn getWeight)
 }
 
 // Extract the affinity category and sub-option ID from a bonus, if it belongs
-// to one of the four tracked categories. Returns nullopt for all other types.
+// to one of the tracked categories. Returns nullopt for all other types.
 std::optional<std::pair<int, int>> extractAffinityKey(const CampaignBonus & bonus)
 {
 	switch(bonus.getType())
@@ -437,6 +498,11 @@ std::optional<std::pair<int, int>> extractAffinityKey(const CampaignBonus & bonu
 		{
 			const auto & val = bonus.getValue<CampaignBonusCreatureAtkBuff>();
 			return std::make_pair(AFFINITY_CAT_CREATURE_STAT_BUFF, val.tier);
+		}
+		case CampaignBonusType::MONSTER:
+		{
+			const auto & val = bonus.getValue<CampaignBonusCreatures>();
+			return std::make_pair(AFFINITY_CAT_CREATURE, val.creature.getNum());
 		}
 		default:
 			return std::nullopt;
@@ -474,10 +540,80 @@ T weightedPickRemove(CRandomGenerator & rng, std::vector<T> & pool, Fn getWeight
 	return result;
 }
 
-static const std::array<const char *, 4> AFFINITY_CAT_NAMES = {"PRIMARY_SKILL", "CREATURE_GROWTH", "TOWN_CREATURES", "CREATURE_STAT_BUFF"};
+static const std::array<const char *, 5> AFFINITY_CAT_NAMES = {"PRIMARY_SKILL", "CREATURE_GROWTH", "TOWN_CREATURES", "CREATURE_STAT_BUFF", "CREATURE"};
 static const std::array<const char *, 4> PRIMARY_STAT_NAMES = {"ATK", "DEF", "SP", "KN"};
 
-std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, CampaignScenarioID scenarioId)
+// Returns (spellId, specialtyKind) if the hero has a spell specialty.
+// kind 0 = damage (SPECIAL_SPELL_LEV / SPECIFIC_SPELL_DAMAGE)
+// kind 1 = peculiar buff/debuff (SPECIAL_PECULIAR_ENCHANT)
+// kind 2 = add-value buff/debuff (SPECIAL_ADD_VALUE_ENCHANT)
+static std::optional<std::tuple<SpellID, int, int>> detectSpellSpecialty(const CHero * hero)
+{
+	static const std::array<BonusType, 4> SPELL_SPECIALTY_TYPES = {
+		BonusType::SPECIAL_SPELL_LEV,
+		BonusType::SPECIFIC_SPELL_DAMAGE,
+		BonusType::SPECIAL_PECULIAR_ENCHANT,
+		BonusType::SPECIAL_ADD_VALUE_ENCHANT,
+	};
+	for(const auto & bonus : hero->specialty)
+	{
+		for(int i = 0; i < static_cast<int>(SPELL_SPECIALTY_TYPES.size()); ++i)
+		{
+			if(bonus->type == SPELL_SPECIALTY_TYPES[i])
+			{
+				SpellID spellId = bonus->subtype.as<SpellID>();
+				int kind = (i <= 1) ? 0 : (i == 2 ? 1 : 2);
+				int existingAddInfo = (bonus->parameters) ? static_cast<int>(bonus->parameters->toNumber()) : 0;
+				return std::make_tuple(spellId, kind, existingAddInfo);
+			}
+		}
+	}
+	return std::nullopt;
+}
+
+// Returns (skill, expertVal) if the hero has a secondary skill specialty.
+// Matches hero specialty bonuses against each skill's specialtyTargetBonuses.
+static std::optional<std::pair<SecondarySkill, int>> detectSecondarySkillSpecialty(const CHero * hero)
+{
+	for(size_t i = 0; i < LIBRARY->skillh->objects.size(); ++i)
+	{
+		const auto & skillPtr = LIBRARY->skillh->objects[i];
+		if(skillPtr->specialtyTargetBonuses.empty())
+			continue;
+		for(const auto & targetBonus : skillPtr->specialtyTargetBonuses)
+		{
+			for(const auto & heroBonus : hero->specialty)
+			{
+				if(heroBonus->type == targetBonus->type
+					&& heroBonus->subtype == targetBonus->subtype)
+				{
+					int expertVal = 0;
+					const auto & expertEffects = skillPtr->at(3).effects; // mastery 3 = Expert
+					for(const auto & eff : expertEffects)
+						if(eff->type == targetBonus->type && eff->subtype == targetBonus->subtype)
+							expertVal = eff->val;
+					return std::make_pair(SecondarySkill(static_cast<int>(i)), expertVal);
+				}
+			}
+		}
+	}
+	return std::nullopt;
+}
+
+static bool detectBallistaSpecialty(const CHero * hero)
+{
+	for(const auto & bonus : hero->specialty)
+	{
+		const auto * creatureLimiter = dynamic_cast<const CCreatureTypeLimiter *>(bonus->limiter.get());
+		if(creatureLimiter && creatureLimiter->creatureID == CreatureID::BALLISTA)
+			return true;
+	}
+	return false;
+}
+
+static constexpr int REFRESH_POOL_ROUNDS = 20; // pool groups per original group rarity
+
+void buildRoguelikeBonuses(const CampaignState & state, CampaignScenarioID scenarioId, CampaignTravel & travelOut)
 {
 	const auto strongestHero = HeroTypeID::CAMP_STRONGEST;
 	const int  stage = scenarioId.getNum();
@@ -485,29 +621,39 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 
 	// Log current affinity weights entering this stage's bonus generation.
 	{
+		const auto & affinityWeights = state.getAffinityWeights();
 		bool hasAny = false;
-		for(int c = 0; c <= 3; ++c)
-			for(int s = 0; s <= 7; ++s)
-				if(state.getAffinityWeight(c, s) != AFFINITY_BASE)
-					hasAny = true;
+		for(int c = 0; c <= 4; ++c)
+		{
+			auto catIt = affinityWeights.find(c);
+			if(catIt != affinityWeights.end())
+				for(const auto & [sub, w] : catIt->second)
+					if(w != AFFINITY_BASE) { hasAny = true; break; }
+		}
 		if(hasAny)
 		{
 			logGlobal->info("Roguelike AFFINITY state entering stage %d:", stage);
-			for(int c = 0; c <= 3; ++c)
+			for(int c = 0; c <= 4; ++c)
 			{
+				auto catIt = affinityWeights.find(c);
+				if(catIt == affinityWeights.end())
+					continue;
 				std::string line = "  " + std::string(AFFINITY_CAT_NAMES[c]) + ": ";
 				bool any = false;
-				for(int s = 0; s <= 7; ++s)
+				for(const auto & [sub, w] : catIt->second)
 				{
-					int w = state.getAffinityWeight(c, s);
-					if(w != AFFINITY_BASE)
+					if(w == AFFINITY_BASE)
+						continue;
+					if(c == AFFINITY_CAT_PRIMARY_SKILL && sub >= 0 && sub < 4)
+						line += PRIMARY_STAT_NAMES[sub] + std::string("=") + std::to_string(w) + " ";
+					else if(c == AFFINITY_CAT_CREATURE)
 					{
-						if(c == 0 && s < 4)
-							line += PRIMARY_STAT_NAMES[s] + std::string("=") + std::to_string(w) + " ";
-						else
-							line += "tier" + std::to_string(s) + "=" + std::to_string(w) + " ";
-						any = true;
+						const auto * cr = CreatureID(sub).toCreature();
+						line += (cr ? cr->getNameSingularTranslated() : ("cid" + std::to_string(sub))) + "=" + std::to_string(w) + " ";
 					}
+					else
+						line += "tier" + std::to_string(sub) + "=" + std::to_string(w) + " ";
+					any = true;
 				}
 				if(any) logGlobal->info("%s", line);
 			}
@@ -539,6 +685,7 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 	// Low previous-stage difficulty gives extra popups as a comeback mechanic:
 	//   Pawn  (0): 30% → +2 extra, else 50% → +1 extra
 	//   Knight(1): 60% → +1 extra
+	//   Rook  (2): 30% → +1 extra
 	int groupCount = 5;
 	if(isBossNow)
 	{
@@ -557,6 +704,11 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		else if(previousDifficulty == 1)
 		{
 			if(rng.nextInt(0, 99) < 60)
+				groupCount = 6;
+		}
+		else if(previousDifficulty == 2)
+		{
+			if(rng.nextInt(0, 99) < 30)
 				groupCount = 6;
 		}
 	}
@@ -624,6 +776,28 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 					factionCreatures.insert(cid);
 	}
 
+	// Hero's specialty creature(s) — always eligible for CREATURE bonus even if native.
+	std::set<CreatureID> specialtyCreatures;
+	if(lockedHero.hasValue())
+	{
+		const auto * hero = lockedHero.toHeroType();
+		if(hero)
+		{
+			for(const auto & bonus : hero->specialty)
+			{
+				const auto * cl = dynamic_cast<const CCreatureTypeLimiter *>(bonus->limiter.get());
+				if(!cl) continue;
+				specialtyCreatures.insert(cl->creatureID);
+				const auto * cr = cl->creatureID.toCreature();
+				if(cr)
+					for(const auto & upg : cr->upgrades)
+						specialtyCreatures.insert(upg);
+			}
+		}
+		if(!specialtyCreatures.empty())
+			logGlobal->info("Roguelike CREATURE bonus: hero specialty creatures eligible regardless of faction");
+	}
+
 	// Secondary skills that the hero's class gains most frequently (secSkillProbability >= 70).
 	// Pathfinding is always favored because roguelike stages use mixed-terrain RMG maps
 	// and the hero often starts with off-faction creatures that suffer terrain penalties.
@@ -653,6 +827,16 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 	for(const auto & pb : state.getPersistentBonuses())
 		if(pb.getType() == CampaignBonusType::SPELL)
 			alreadyKnownSpells.insert(pb.getValue<CampaignBonusSpell>().spell);
+
+	// Also exclude spells the hero starts with innately (e.g. from spell specialty).
+	if(lockedHero.hasValue())
+	{
+		const auto * hero = lockedHero.toHeroType();
+		if(hero)
+			for(const auto & spellId : hero->spells)
+				alreadyKnownSpells.insert(spellId);
+	}
+
 	if(!alreadyKnownSpells.empty())
 	{
 		std::string excluded;
@@ -740,6 +924,9 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 			continue;
 		for(const auto * combinedParent : ownedArt->getPartOf())
 		{
+			// Power of the Dragon Father (9 components) — too many to chase via injection
+			if(combinedParent->getId() == ArtifactID(134))
+				continue;
 			for(const auto * sibling : combinedParent->getConstituents())
 			{
 				if(!alreadyOwnedArtifacts.count(sibling->getId()))
@@ -751,12 +938,19 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 	std::vector<ArtifactID> artifactsPool;
 	for(const auto & artifact : LIBRARY->arth->objects)
 	{
+		if(!artifact)
+			continue;
 		if(vstd::contains(WAR_MACHINES, artifact->getId()))
 			continue;
 		if(alreadyOwnedArtifacts.count(artifact->getId()))
 			continue;
-		// Relics cannot be obtained directly — players must assemble them from parts.
-		if(artifact->aClass == EArtifactClass::ART_RELIC)
+		// Only standard artifact classes (Treasure/Minor/Major/Relic) are allowed.
+		if(artifact->aClass < EArtifactClass::ART_TREASURE
+			|| artifact->aClass > EArtifactClass::ART_RELIC)
+			continue;
+		// Must have at least one hero equipment slot to be equippable.
+		if(!artifact->getPossibleSlots().count(ArtBearer::HERO)
+			|| artifact->getPossibleSlots().at(ArtBearer::HERO).empty())
 			continue;
 		// Combined (non-fused) artifacts are never offered whole; only their
 		// individual constituents can appear.
@@ -881,6 +1075,47 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		const auto & sv = pb.getValue<CampaignBonusSecondarySkill>();
 		auto & cur = heroCurrentSkills[sv.skill];
 		cur = std::max(cur, sv.mastery);
+	}
+
+	// Also account for secondary skills granted by the active built-in rule,
+	// so the bonus pool won't offer a skill the hero already receives from the rule.
+	const auto activeRule = state.getBuiltInRule();
+	if(activeRule)
+	{
+		auto applyRuleSkill = [&](SecondarySkill skill, int mastery) {
+			auto & cur = heroCurrentSkills[skill];
+			cur = std::max(cur, mastery);
+		};
+		switch(*activeRule)
+		{
+			case RoguelikeBuiltInRuleType::AIR_EARTH_MAGIC_DOUBLE_DAMAGE:
+				applyRuleSkill(SecondarySkill::AIR_MAGIC, 2);
+				applyRuleSkill(SecondarySkill::EARTH_MAGIC, 2);
+				break;
+			case RoguelikeBuiltInRuleType::THIRD_MOVEMENT_DIMENSION_DOOR:
+				applyRuleSkill(SecondarySkill::MYSTICISM, 1);
+				break;
+			case RoguelikeBuiltInRuleType::FLY_SPELL_LATE_NO_GROWTH:
+				applyRuleSkill(SecondarySkill::AIR_MAGIC, 1);
+				break;
+			case RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO:
+				applyRuleSkill(SecondarySkill::LEARNING, 1);
+				break;
+			case RoguelikeBuiltInRuleType::FIRE_MAGIC_ONLY:
+				applyRuleSkill(SecondarySkill::FIRE_MAGIC, 1);
+				break;
+			case RoguelikeBuiltInRuleType::WATER_MAGIC_ONLY:
+				applyRuleSkill(SecondarySkill::WATER_MAGIC, 1);
+				break;
+			case RoguelikeBuiltInRuleType::PORTAL_ARMY_LOSS_TOWN_PORTAL:
+				applyRuleSkill(SecondarySkill::EARTH_MAGIC, 1);
+				break;
+			case RoguelikeBuiltInRuleType::RANGED_ONLY_ARCHERY:
+				applyRuleSkill(SecondarySkill::ARCHERY, 1);
+				break;
+			default:
+				break;
+		}
 	}
 
 	// Remove ALL skills the hero already has from the "new skill" pool.
@@ -1052,15 +1287,19 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 				if(state.hasBuiltInRule(RoguelikeBuiltInRuleType::FIXED_INCOME_4000)
 					&& (bidType == BuildingIDBase::TOWN_HALL || bidType == BuildingIDBase::CITY_HALL || bidType == BuildingIDBase::CAPITOL))
 					continue;
-				// Check upgrade prerequisite (must have built the building this upgrades from)
-				if(bld->upgrade != BuildingID::NONE && !alreadyBuilt.count(bld->upgrade))
-					continue;
-				// Check all general requirements
-				const bool reqsMet = bld->requirements.test([&](BuildingID req) {
-					return alreadyBuilt.count(req) > 0;
-				});
-				if(!reqsMet)
-					continue;
+				// Free Architect: dwellings skip all prerequisite checks
+				const bool skipPrereqs = bid.isDwelling()
+					&& state.hasBuiltInRule(RoguelikeBuiltInRuleType::NO_DWELLING_PREREQUISITES);
+				if(!skipPrereqs)
+				{
+					if(bld->upgrade != BuildingID::NONE && !alreadyBuilt.count(bld->upgrade))
+						continue;
+					const bool reqsMet = bld->requirements.test([&](BuildingID req) {
+						return alreadyBuilt.count(req) > 0;
+					});
+					if(!reqsMet)
+						continue;
+				}
 				valid.push_back(bid);
 				}
 			}
@@ -1230,11 +1469,13 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 			const int exactTier = opt.tier; // 1-indexed
 
 			// CREATURE bonus normally offers creatures from OTHER factions only.
-			// Exception: faction creatures already in the hero's army ARE eligible,
-			// allowing reinforcement of native troops the hero is currently carrying.
+			// Exceptions:
+			//   - faction creatures already in the hero's army (reinforce existing stacks)
+			//   - hero's specialty creature (always eligible even if native & not in army)
 			auto isEligible = [&](CreatureID cid) -> bool {
 				if(!factionCreatures.count(cid)) return true;        // non-faction: always OK
 				if(armyCreatureIDs.count(cid))   return true;        // faction but already in army: OK
+				if(specialtyCreatures.count(cid)) return true;       // hero specialty: always OK
 				return false;
 			};
 
@@ -1267,13 +1508,13 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		if(pickFrom.empty())
 			return std::nullopt;
 
-		// Weight priority (highest → lowest):
-		//   3× — creature already in the hero's army (reinforce existing stacks)
-		//   1× — any other eligible creature
+		// Weight = armyMultiplier × affinityWeight.
+		// Army creatures get 3× base; affinity adds a persistent per-creature bias.
 		const CreatureID chosen = weightedPickRemove(rng, pickFrom,
 			[&](CreatureID c) -> int {
-				if(armyCreatureIDs.count(c)) return 3;
-				return 1;
+				int base = armyCreatureIDs.count(c) ? 3 : 1;
+				int affinity = state.getAffinityWeight(AFFINITY_CAT_CREATURE, c.getNum());
+				return base * affinity;
 			});
 
 		// When we picked from the tier-specific sub-pool, the global pool still holds the
@@ -1344,69 +1585,36 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 			if(r <= 0)
 				return std::nullopt;
 
-			// Relics and combined artifacts are excluded from the pool (see pool
-			// construction above).  Players assemble relics by collecting individual
-			// constituents.  When the player already owns part of a combined
-			// artifact, the remaining siblings get a 10× weight boost.
+			// Combined (non-fused) artifacts are excluded from the pool (see pool
+			// construction above).  When the player already owns part of a combined
+			// artifact, the remaining siblings get a weight boost (but still must
+			// belong to a tier allowed at the current rarity).
 			//
-			// Artifact tier by gold value (price-based, independent of original aClass):
-			//   Tier 0  TREASURE : price <  3 000
+			// Artifact tier (see static artPriceTier / artTierWeightAtRarity):
+			//   Tier 0  TREASURE : price <  3 000  (or non-Relic class)
 			//   Tier 1  MINOR    : price <  8 000
 			//   Tier 2  MAJOR    : price < 15 000
-			//   (Tier 3 RELIC removed — never offered directly)
+			//   Tier 3  RELIC    : price >= 15 000, or H3 class == ART_RELIC
 			//
-			// Weight table per rarity (relics removed from Legendary):
+			// Weight table per rarity:
 			//   Common    (1): Treasure(1)
 			//   Uncommon  (2): Treasure(6) Minor(1)
-			//   Rare      (3): Treasure(5) Minor(2)
-			//   Epic      (4): Treasure(2) Minor(4) Major(2)
-			//   Legendary (5): Minor(3)    Major(4)
-			auto artPriceTier = [](const CArtifact * art) -> int
-			{
-				const uint32_t p = art->getPrice();
-				if(p <  3000) return 0;
-				if(p <  8000) return 1;
-				if(p < 15000) return 2;
-				return -1; // Major+ excluded from normal tiers
-			};
+			//   Rare      (3): Treasure(4) Minor(3) Major(1)
+			//   Epic      (4): Treasure(1) Minor(3) Major(3)
+			//   Legendary (5): Minor(2)    Major(3) Relic(2)
 			constexpr int CONSTITUENT_BOOST = 10;
 			const auto getArtWeight = [&](ArtifactID aid) -> int
 			{
 				const auto * art = aid.toArtifact();
 				if(!art) return 0;
 
-				// Wanted constituents bypass tier/rarity gating and always get a
-				// flat high weight so they appear frequently once the player starts
-				// assembling a combined artifact.
-				if(wantedConstituents.count(aid))
-					return CONSTITUENT_BOOST;
+				const int base = artTierWeightAtRarity(artPriceTier(art), r);
+				if(base <= 0)
+					return 0;
 
-				const int tier = artPriceTier(art);
-				int base = 0;
-				switch(r)
-				{
-					case 1:
-						if(tier == 0) base = 1;
-						break;
-					case 2:
-						if(tier == 0) base = 6;
-						else if(tier == 1) base = 1;
-						break;
-					case 3:
-						if(tier == 0) base = 5;
-						else if(tier == 1) base = 2;
-						break;
-					case 4:
-						if(tier == 0) base = 2;
-						else if(tier == 1) base = 4;
-						else if(tier == 2) base = 2;
-						break;
-					case 5:
-						if(tier == 1) base = 3;
-						else if(tier == 2) base = 4;
-						break;
-					default: break;
-				}
+				if(wantedConstituents.count(aid))
+					return base + CONSTITUENT_BOOST;
+
 				return base;
 			};
 
@@ -1446,6 +1654,8 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		}
 		case BonusCategory::EXTRA_HERO:
 		{
+			if(state.hasBuiltInRule(RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO))
+				return std::nullopt;
 			// Only at Legendary rarity and only once per campaign run.
 			if(r < static_cast<int>(RoguelikeBonusRarity::LEGENDARY))
 				return std::nullopt;
@@ -1534,10 +1744,10 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		}
 		case BonusCategory::EXTRA_HERO_EXP:
 		{
-			// LEGENDARY only; requires EXTRA_HERO chosen; once per campaign.
+			// LEGENDARY only; requires EXTRA_HERO chosen (or Dynamic Duo rule); once per campaign.
 			if(r < static_cast<int>(RoguelikeBonusRarity::LEGENDARY))
 				return std::nullopt;
-			bool hasExtraHero = false;
+			bool hasExtraHero = state.hasBuiltInRule(RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO);
 			for(const auto & pb : state.getPersistentBonuses())
 			{
 				if(pb.getType() == CampaignBonusType::EXTRA_HERO)      hasExtraHero = true;
@@ -1548,10 +1758,10 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		}
 		case BonusCategory::EXTRA_HERO_BUILD:
 		{
-			// LEGENDARY only; requires EXTRA_HERO chosen; once per campaign.
+			// LEGENDARY only; requires EXTRA_HERO chosen (or Dynamic Duo rule); once per campaign.
 			if(r < static_cast<int>(RoguelikeBonusRarity::LEGENDARY))
 				return std::nullopt;
-			bool hasExtraHero = false;
+			bool hasExtraHero = state.hasBuiltInRule(RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO);
 			for(const auto & pb : state.getPersistentBonuses())
 			{
 				if(pb.getType() == CampaignBonusType::EXTRA_HERO)       hasExtraHero = true;
@@ -1564,7 +1774,7 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		{
 			if(r < static_cast<int>(RoguelikeBonusRarity::EPIC))
 				return std::nullopt;
-			bool hasExtraHero = false;
+			bool hasExtraHero = state.hasBuiltInRule(RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO);
 			for(const auto & pb : state.getPersistentBonuses())
 			{
 				if(pb.getType() == CampaignBonusType::EXTRA_HERO)            hasExtraHero = true;
@@ -1611,10 +1821,9 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		}
 		case BonusCategory::EXTRA_HERO_PRIMARY_SKILL:
 		{
-			// LEGENDARY only; requires EXTRA_HERO chosen; once per campaign.
 			if(r < static_cast<int>(RoguelikeBonusRarity::LEGENDARY))
 				return std::nullopt;
-			bool hasExtraHero = false;
+			bool hasExtraHero = state.hasBuiltInRule(RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO);
 			for(const auto & pb : state.getPersistentBonuses())
 			{
 				if(pb.getType() == CampaignBonusType::EXTRA_HERO)             hasExtraHero = true;
@@ -1625,10 +1834,9 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		}
 		case BonusCategory::EXTRA_HERO_SECONDARY_SKILL:
 		{
-			// LEGENDARY only; requires EXTRA_HERO chosen; once per campaign.
 			if(r < static_cast<int>(RoguelikeBonusRarity::LEGENDARY))
 				return std::nullopt;
-			bool hasExtraHero = false;
+			bool hasExtraHero = state.hasBuiltInRule(RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO);
 			for(const auto & pb : state.getPersistentBonuses())
 			{
 				if(pb.getType() == CampaignBonusType::EXTRA_HERO)              hasExtraHero = true;
@@ -1641,7 +1849,7 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		{
 			if(r < static_cast<int>(RoguelikeBonusRarity::LEGENDARY))
 				return std::nullopt;
-			bool hasExtraHero = false;
+			bool hasExtraHero = state.hasBuiltInRule(RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO);
 			for(const auto & pb : state.getPersistentBonuses())
 			{
 				if(pb.getType() == CampaignBonusType::EXTRA_HERO)         hasExtraHero = true;
@@ -1678,7 +1886,7 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		{
 			if(r < static_cast<int>(RoguelikeBonusRarity::LEGENDARY))
 				return std::nullopt;
-			bool hasExtraHero = false;
+			bool hasExtraHero = state.hasBuiltInRule(RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO);
 			for(const auto & pb : state.getPersistentBonuses())
 			{
 				if(pb.getType() == CampaignBonusType::EXTRA_HERO)             hasExtraHero = true;
@@ -1689,8 +1897,6 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		}
 		case BonusCategory::CREATURE_DEF_BUFF:
 		{
-			if(r < static_cast<int>(RoguelikeBonusRarity::COMMON))
-				return std::nullopt;
 			const auto & opts = CREATURE_DEF_BUFF_OPTS[r];
 			if(opts.empty())
 				return std::nullopt;
@@ -1715,8 +1921,6 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		}
 		case BonusCategory::CREATURE_ATK_BUFF:
 		{
-			if(r < static_cast<int>(RoguelikeBonusRarity::COMMON))
-				return std::nullopt;
 			const auto & opts = CREATURE_ATK_BUFF_OPTS[r];
 			if(opts.empty())
 				return std::nullopt;
@@ -1841,9 +2045,13 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		}
 		case BonusCategory::DOUBLE_CREATURE_BUFF:
 		{
+			int maxAllowed = state.hasPromotedStageRule(RoguelikeStageRuleType::MELEE_SPEED_BONUS) ? 2 : 1;
+			int existing = 0;
 			for(const auto & pb : state.getPersistentBonuses())
 				if(pb.getType() == CampaignBonusType::DOUBLE_CREATURE_BUFF)
-					return std::nullopt;
+					++existing;
+			if(existing >= maxAllowed)
+				return std::nullopt;
 			bool hasBuff = false;
 			for(const auto & pb : state.getPersistentBonuses())
 				if(pb.getType() == CampaignBonusType::CREATURE_DEF_BUFF ||
@@ -1875,20 +2083,6 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 			else pickGold = rng.nextInt(0, goldTotal + resTotalWO - 1) < goldTotal;
 			return CampaignBonusDoubleIncome{pickGold};
 		}
-		case BonusCategory::DOUBLE_STARTING_GOLD:
-		{
-			for(const auto & pb : state.getPersistentBonuses())
-				if(pb.getType() == CampaignBonusType::DOUBLE_STARTING_GOLD)
-					return std::nullopt;
-			bool hasGold = false;
-			for(const auto & pb : state.getPersistentBonuses())
-				if(pb.getType() == CampaignBonusType::RESOURCE
-				   && pb.getValue<CampaignBonusStartingResources>().resource == GameResID(EGameResID::GOLD))
-					hasGold = true;
-			if(!hasGold)
-				return std::nullopt;
-			return CampaignBonusDoubleStartingGold{};
-		}
 		case BonusCategory::DOUBLE_STARTING_RESOURCE:
 		{
 			for(const auto & pb : state.getPersistentBonuses())
@@ -1916,12 +2110,129 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		}
 		case BonusCategory::EXTRA_REWARD_GROUPS:
 		{
+			if(isBossNow)
+				return std::nullopt;
 			if(r > static_cast<int>(RoguelikeBonusRarity::COMMON))
 				return std::nullopt;
 			return CampaignBonusExtraRewardGroups{2, 1};
 		}
 		case BonusCategory::MONDAY_GOLD_RESERVE:
 			return CampaignBonusMondayGoldReserve{MONDAY_GOLD_RESERVE_PCT[r]};
+		case BonusCategory::COMPLETION_TICKET:
+		{
+			if(state.getRoguelikeTickets() >= 2)
+				return std::nullopt;
+			return CampaignBonusCompletionTicket{};
+		}
+		case BonusCategory::SPELL_SPECIALTY:
+		{
+			if(r < static_cast<int>(RoguelikeBonusRarity::UNCOMMON))
+				return std::nullopt;
+
+			int existingCount = 0;
+			for(const auto & pb : state.getPersistentBonuses())
+				if(pb.getType() == CampaignBonusType::SPELL_SPECIALTY_ENHANCE)
+					++existingCount;
+			if(existingCount >= 2)
+				return std::nullopt;
+
+			if(!lockedHero.hasValue())
+				return std::nullopt;
+			const CHero * heroType = lockedHero.toHeroType();
+			if(!heroType)
+				return std::nullopt;
+
+			auto detected = detectSpellSpecialty(heroType);
+			if(!detected)
+				return std::nullopt;
+
+			auto [spellId, kind, existingAddInfo] = *detected;
+
+			int32_t addInfo = 0;
+			if(kind == 0)
+			{
+				addInfo = 15;
+			}
+			else if(kind == 1)
+			{
+				const auto * spell = spellId.toSpell();
+				addInfo = (spell && spell->isNegative()) ? -1 : 1;
+			}
+			else
+			{
+				addInfo = existingAddInfo / 2;
+				if(addInfo == 0)
+					addInfo = (existingAddInfo < 0) ? -1 : 1;
+			}
+
+			return CampaignBonusSpellSpecialty{strongestHero, spellId, kind, addInfo};
+		}
+		case BonusCategory::SKILL_SPECIALTY:
+		{
+			if(r < static_cast<int>(RoguelikeBonusRarity::UNCOMMON))
+				return std::nullopt;
+
+			int existingCount = 0;
+			for(const auto & pb : state.getPersistentBonuses())
+				if(pb.getType() == CampaignBonusType::SKILL_SPECIALTY_ENHANCE)
+					++existingCount;
+			if(existingCount >= 2)
+				return std::nullopt;
+
+			if(!lockedHero.hasValue())
+				return std::nullopt;
+			const CHero * heroType = lockedHero.toHeroType();
+			if(!heroType)
+				return std::nullopt;
+
+			auto detected = detectSecondarySkillSpecialty(heroType);
+			if(!detected)
+				return std::nullopt;
+
+			auto [skill, expertVal] = *detected;
+			static const std::array<int, 6> SKILL_SPEC_PCT = {0, 0, 15, 25, 35, 50};
+			int enhance = std::max(1, (expertVal * SKILL_SPEC_PCT[r] + 50) / 100);
+			return CampaignBonusSkillSpecialty{strongestHero, skill, enhance};
+		}
+		case BonusCategory::BALLISTA_SPECIALTY:
+		{
+			if(r < static_cast<int>(RoguelikeBonusRarity::UNCOMMON))
+				return std::nullopt;
+
+			int existingCount = 0;
+			for(const auto & pb : state.getPersistentBonuses())
+				if(pb.getType() == CampaignBonusType::BALLISTA_SPECIALTY_ENHANCE)
+					++existingCount;
+			if(existingCount >= 2)
+				return std::nullopt;
+
+			if(!lockedHero.hasValue())
+				return std::nullopt;
+			const CHero * heroType = lockedHero.toHeroType();
+			if(!heroType)
+				return std::nullopt;
+
+			if(!detectBallistaSpecialty(heroType))
+				return std::nullopt;
+
+			return CampaignBonusBallistaSpecialty{strongestHero, 3, 3};
+		}
+		case BonusCategory::DRAGON_DEF_BUFF:
+		{
+			if(r < static_cast<int>(RoguelikeBonusRarity::EPIC))
+				return std::nullopt;
+			if(!state.hasBuiltInRule(RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY))
+				return std::nullopt;
+			return CampaignBonusCreatureDefBuff{strongestHero, 7, 15, 150};
+		}
+		case BonusCategory::DRAGON_ATK_BUFF:
+		{
+			if(r < static_cast<int>(RoguelikeBonusRarity::EPIC))
+				return std::nullopt;
+			if(!state.hasBuiltInRule(RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY))
+				return std::nullopt;
+			return CampaignBonusCreatureAtkBuff{strongestHero, 7, 15, 40};
+		}
 		}
 	};
 
@@ -1937,9 +2248,9 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 	// Fallback pass (per group, only if main pass yielded < 5):
 	//   Try every category NOT yet placed in THIS group (ignoring globallyUsedCats).
 	//   This relaxes the cross-group uniqueness constraint to guarantee exactly 5 choices.
-	//   GOLD, WOOD_ORE, and RARE_RES can NEVER return nullopt, so this pass is always
-	//   able to fill any remaining slots — even for the last group when all fresh
-	//   categories have been exhausted by earlier groups.
+	//   GOLD (and normally WOOD_ORE / RARE_RES) can NEVER return nullopt, so this
+	//   pass is always able to fill any remaining slots — even for the last group
+	//   when all fresh categories have been exhausted by earlier groups.
 	static constexpr int OPTIONS_PER_GROUP = 5; // player chooses 1 out of 5 per popup
 
 	std::vector<std::vector<CampaignBonus>> bonusGroups(groupCount);
@@ -1956,6 +2267,10 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		std::vector<int> pool;
 		pool.reserve(static_cast<int>(BonusCategory::COUNT));
 		const bool bruteForceRule = state.hasBuiltInRule(RoguelikeBuiltInRuleType::ATK_DEF_DOUBLED_SP_KN_HALVED);
+		auto hasPermRule = [&](RoguelikeStageRuleType rule) {
+			return state.hasPromotedStageRule(rule);
+		};
+
 		for(int c = 0; c < static_cast<int>(BonusCategory::COUNT); ++c)
 		{
 			auto cat = static_cast<BonusCategory>(c);
@@ -1966,8 +2281,16 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 			int maxUses = 1;
 			if(bruteForceRule && (cat == BonusCategory::DOUBLE_ATK || cat == BonusCategory::DOUBLE_DEF))
 				maxUses = 2;
-			if(cat == BonusCategory::DOUBLE_CREATURE_STACK)
-				maxUses = 2;
+			if(hasPermRule(RoguelikeStageRuleType::XP_GAIN_HALVED) && cat == BonusCategory::DOUBLE_HERO_EXP)
+				maxUses = std::max(maxUses, 2);
+			if(hasPermRule(RoguelikeStageRuleType::STARTING_ARMY_HALVED) && cat == BonusCategory::DOUBLE_CREATURE_STACK)
+				maxUses = std::max(maxUses, 3);
+			if(hasPermRule(RoguelikeStageRuleType::MELEE_SPEED_BONUS) && cat == BonusCategory::DOUBLE_CREATURE_BUFF)
+				maxUses = std::max(maxUses, 2);
+			if(hasPermRule(RoguelikeStageRuleType::AI_ATTACK_INCREASED) && cat == BonusCategory::DOUBLE_ATK)
+				maxUses = std::max(maxUses, 2);
+			if(hasPermRule(RoguelikeStageRuleType::AI_DEFENSE_INCREASED) && cat == BonusCategory::DOUBLE_DEF)
+				maxUses = std::max(maxUses, 2);
 			if(globallyUsedCats[c] >= maxUses)
 				continue;
 
@@ -1980,16 +2303,55 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 			if(state.hasBuiltInRule(RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY)
 				&& (cat == BonusCategory::CREATURE || cat == BonusCategory::CREATURE_UPGRADE))
 				continue;
+			if(state.hasBuiltInRule(RoguelikeBuiltInRuleType::AUTO_CAPTURE_ZONE_MINES)
+				&& (cat == BonusCategory::WOOD_ORE || cat == BonusCategory::RARE_RES))
+				continue;
+			if(!state.hasBuiltInRule(RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY)
+				&& (cat == BonusCategory::DRAGON_DEF_BUFF || cat == BonusCategory::DRAGON_ATK_BUFF))
+				continue;
+
+			// DOUBLE_* bonuses only appear from stage 5 onward.
+			if(c >= static_cast<int>(BonusCategory::DOUBLE_ATK)
+			   && c <= static_cast<int>(BonusCategory::DOUBLE_STARTING_RESOURCE)
+			   && state.conqueredScenarios().size() < 4)
+				continue;
+
+			// DOUBLE_* categories use per-mille (‰) probability; others use percent.
+			if(c >= static_cast<int>(BonusCategory::DOUBLE_ATK)
+			   && c <= static_cast<int>(BonusCategory::DOUBLE_STARTING_RESOURCE))
+			{
+				int probPermille = DOUBLE_BONUS_PROB_BY_RARITY_PERMILLE[static_cast<int>(rarity)];
+				if(rng.nextInt(0, 999) < probPermille)
+					pool.push_back(c);
+				continue;
+			}
 
 			int prob = CATEGORY_INCLUDE_PROB[c];
 			if(c == static_cast<int>(BonusCategory::ARTIFACT))
 				prob = ARTIFACT_PROB_BY_RARITY[static_cast<int>(rarity)];
-			else if(c >= static_cast<int>(BonusCategory::DOUBLE_ATK)
-				 && c <= static_cast<int>(BonusCategory::DOUBLE_STARTING_RESOURCE))
-				prob = DOUBLE_BONUS_PROB_BY_RARITY[static_cast<int>(rarity)];
 
 			if(c == static_cast<int>(BonusCategory::SECONDARY_SKILL)
 				&& state.hasBuiltInRule(RoguelikeBuiltInRuleType::THIRD_MOVEMENT_DIMENSION_DOOR))
+				prob = std::min(prob * 2, 99);
+
+			if(hasPermRule(RoguelikeStageRuleType::AI_KNOWLEDGE_INCREASED)
+			   && cat == BonusCategory::PRIMARY_SKILL)
+				prob = std::min(prob + 15, 99);
+
+			if(hasPermRule(RoguelikeStageRuleType::AI_EXTRA_ARTIFACT)
+			   && cat == BonusCategory::ARTIFACT)
+				prob = std::min(prob + 10, 99);
+
+			if(hasPermRule(RoguelikeStageRuleType::AI_DAILY_EXPERIENCE)
+			   && cat == BonusCategory::SECONDARY_SKILL)
+				prob = std::min(prob * 2, 99);
+
+			if(hasPermRule(RoguelikeStageRuleType::AI_TIER2_STATS_BUFFED)
+			   && cat == BonusCategory::CREATURE_DEF_BUFF)
+				prob = std::min(prob * 2, 99);
+
+			if(hasPermRule(RoguelikeStageRuleType::AI_TIER3_STATS_BUFFED)
+			   && cat == BonusCategory::CREATURE_ATK_BUFF)
 				prob = std::min(prob * 2, 99);
 
 			if(rng.nextInt(0, 99) < prob)
@@ -2007,14 +2369,24 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		// regardless of how many combined artifacts are being assembled.
 		// The injected constituent counts as the ARTIFACT slot for this
 		// group — the ARTIFACT category is marked as used so the total
-		// artifact appearance rate stays unchanged. ---
+		// artifact appearance rate stays unchanged.
+		// Constituents must belong to a tier allowed at the current rarity. ---
 		constexpr int CONSTITUENT_INJECT_PCT = 5;
+		const int rarityInt = static_cast<int>(rarity);
 		if(!wantedConstituents.empty() && rng.nextInt(0, 99) < CONSTITUENT_INJECT_PCT)
 		{
 			std::vector<ArtifactID> constituentCandidates;
 			for(const auto & aid : artifactsPool)
-				if(wantedConstituents.count(aid))
-					constituentCandidates.push_back(aid);
+			{
+				if(!wantedConstituents.count(aid))
+					continue;
+				const auto * art = aid.toArtifact();
+				if(!art)
+					continue;
+				if(artTierWeightAtRarity(artPriceTier(art), rarityInt) <= 0)
+					continue;
+				constituentCandidates.push_back(aid);
+			}
 
 			if(!constituentCandidates.empty())
 			{
@@ -2051,8 +2423,8 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 
 		// --- Fallback pass: if still < OPTIONS_PER_GROUP, try ALL categories not yet in this group ---
 		// Cross-group uniqueness is relaxed here so that unconditional categories
-		// (GOLD, WOOD_ORE, RARE_RES) can fill remaining slots even when every
-		// "fresh" category has already been consumed by earlier groups.
+		// (GOLD, and normally WOOD_ORE / RARE_RES) can fill remaining slots even
+		// when every "fresh" category has already been consumed by earlier groups.
 		// One-time categories (once-per-campaign) are NEVER relaxed — they must
 		// appear in at most one group to prevent duplicate selection within a stage.
 		static const std::set<int> ONE_TIME_CATS = {
@@ -2078,12 +2450,12 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 			static_cast<int>(BonusCategory::DOUBLE_TOWN_CREATURES),
 			static_cast<int>(BonusCategory::DOUBLE_CREATURE_BUFF),
 			static_cast<int>(BonusCategory::DOUBLE_INCOME),
-			static_cast<int>(BonusCategory::DOUBLE_STARTING_GOLD),
 			static_cast<int>(BonusCategory::DOUBLE_STARTING_RESOURCE),
 			static_cast<int>(BonusCategory::RETREAT_RECOVERY),
 			static_cast<int>(BonusCategory::EXTRA_REWARD_GROUPS),
 			static_cast<int>(BonusCategory::MORALE),
 			static_cast<int>(BonusCategory::LUCK),
+			static_cast<int>(BonusCategory::SKILL_SPECIALTY),
 		};
 		if(static_cast<int>(group.size()) < OPTIONS_PER_GROUP)
 		{
@@ -2103,8 +2475,16 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 					int fbMaxUses = 1;
 					if(bruteForceRule && (fbCat == BonusCategory::DOUBLE_ATK || fbCat == BonusCategory::DOUBLE_DEF))
 						fbMaxUses = 2;
-					if(fbCat == BonusCategory::DOUBLE_CREATURE_STACK)
-						fbMaxUses = 2;
+					if(hasPermRule(RoguelikeStageRuleType::XP_GAIN_HALVED) && fbCat == BonusCategory::DOUBLE_HERO_EXP)
+						fbMaxUses = std::max(fbMaxUses, 2);
+					if(hasPermRule(RoguelikeStageRuleType::STARTING_ARMY_HALVED) && fbCat == BonusCategory::DOUBLE_CREATURE_STACK)
+						fbMaxUses = std::max(fbMaxUses, 3);
+					if(hasPermRule(RoguelikeStageRuleType::MELEE_SPEED_BONUS) && fbCat == BonusCategory::DOUBLE_CREATURE_BUFF)
+						fbMaxUses = std::max(fbMaxUses, 2);
+					if(hasPermRule(RoguelikeStageRuleType::AI_ATTACK_INCREASED) && fbCat == BonusCategory::DOUBLE_ATK)
+						fbMaxUses = std::max(fbMaxUses, 2);
+					if(hasPermRule(RoguelikeStageRuleType::AI_DEFENSE_INCREASED) && fbCat == BonusCategory::DOUBLE_DEF)
+						fbMaxUses = std::max(fbMaxUses, 2);
 					if(globallyUsedCats[c] >= fbMaxUses)
 						continue;
 				}
@@ -2117,7 +2497,22 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 				if(state.hasBuiltInRule(RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY)
 					&& (fbCat == BonusCategory::CREATURE || fbCat == BonusCategory::CREATURE_UPGRADE))
 					continue;
-				if(CATEGORY_INCLUDE_PROB[c] < 50 && rng.nextInt(0, 99) >= CATEGORY_INCLUDE_PROB[c])
+				if(!state.hasBuiltInRule(RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY)
+					&& (fbCat == BonusCategory::DRAGON_DEF_BUFF || fbCat == BonusCategory::DRAGON_ATK_BUFF))
+					continue;
+				// DOUBLE_* bonuses only appear from stage 5 onward.
+				if(c >= static_cast<int>(BonusCategory::DOUBLE_ATK)
+				   && c <= static_cast<int>(BonusCategory::DOUBLE_STARTING_RESOURCE)
+				   && state.conqueredScenarios().size() < 4)
+					continue;
+				// DOUBLE_* use per-mille roll; others use percent.
+				if(c >= static_cast<int>(BonusCategory::DOUBLE_ATK)
+				   && c <= static_cast<int>(BonusCategory::DOUBLE_STARTING_RESOURCE))
+				{
+					if(rng.nextInt(0, 999) >= DOUBLE_BONUS_PROB_BY_RARITY_PERMILLE[static_cast<int>(rarity)])
+						continue;
+				}
+				else if(CATEGORY_INCLUDE_PROB[c] < 50 && rng.nextInt(0, 99) >= CATEGORY_INCLUDE_PROB[c])
 					continue;
 				fallbackPool.push_back(c);
 			}
@@ -2141,11 +2536,110 @@ std::vector<CampaignBonus> buildRoguelikeBonuses(const CampaignState & state, Ca
 		bonusGroups[g] = std::move(group);
 	}
 
+	// --- Generate refresh pool: per-rarity round-robin for reroll support ---
+	// For each original group's rarity, generate REFRESH_POOL_ROUNDS pool groups.
+	// This ensures each rarity has enough diverse options for repeated refreshes.
+	const int refreshPoolSize = groupCount * REFRESH_POOL_ROUNDS;
+	const int totalGroups = groupCount + refreshPoolSize;
+	bonusGroups.resize(totalGroups);
+	usedCats.resize(totalGroups);
+
+	std::vector<RoguelikeBonusRarity> allGroupRarities = groupRarities;
+	allGroupRarities.reserve(totalGroups);
+	for(int round = 0; round < REFRESH_POOL_ROUNDS; ++round)
+		for(int g = 0; g < groupCount; ++g)
+			allGroupRarities.push_back(groupRarities[g]);
+
+	for(int g = groupCount; g < totalGroups; ++g)
+	{
+		const auto rarity = allGroupRarities[g];
+		std::vector<int> pool;
+		pool.reserve(static_cast<int>(BonusCategory::COUNT));
+		for(int c = 0; c < static_cast<int>(BonusCategory::COUNT); ++c)
+		{
+			if(globallyUsedCats.count(c) && globallyUsedCats[c] >= 2)
+				continue;
+			const auto cat = static_cast<BonusCategory>(c);
+			if(!state.hasBuiltInRule(RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY)
+				&& (cat == BonusCategory::DRAGON_DEF_BUFF || cat == BonusCategory::DRAGON_ATK_BUFF))
+				continue;
+			if(c >= static_cast<int>(BonusCategory::DOUBLE_ATK)
+			   && c <= static_cast<int>(BonusCategory::DOUBLE_STARTING_RESOURCE)
+			   && state.conqueredScenarios().size() < 4)
+				continue;
+			const int prob = CATEGORY_INCLUDE_PROB[c];
+			if(prob < 100 && rng.nextInt(0, 99) >= prob)
+				continue;
+			pool.push_back(c);
+		}
+		for(int i = static_cast<int>(pool.size()) - 1; i > 0; --i)
+			std::swap(pool[i], pool[rng.nextInt(0, i)]);
+
+		std::vector<CampaignBonus> group;
+		std::set<int> usedInGroup;
+		for(int c : pool)
+		{
+			if(static_cast<int>(group.size()) >= OPTIONS_PER_GROUP)
+				break;
+			if(usedInGroup.count(c))
+				continue;
+			auto bonus = buildBonus(static_cast<BonusCategory>(c), rarity);
+			if(bonus.has_value())
+			{
+				group.push_back(std::move(*bonus));
+				usedInGroup.insert(c);
+			}
+		}
+		// Fallback: fill remaining slots from any unused category
+		if(static_cast<int>(group.size()) < OPTIONS_PER_GROUP)
+		{
+			std::vector<int> fallbackPool;
+			for(int c = 0; c < static_cast<int>(BonusCategory::COUNT); ++c)
+			{
+				if(usedInGroup.count(c))
+					continue;
+				const auto fbCat = static_cast<BonusCategory>(c);
+				if(!state.hasBuiltInRule(RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY)
+					&& (fbCat == BonusCategory::DRAGON_DEF_BUFF || fbCat == BonusCategory::DRAGON_ATK_BUFF))
+					continue;
+				if(c >= static_cast<int>(BonusCategory::DOUBLE_ATK)
+				   && c <= static_cast<int>(BonusCategory::DOUBLE_STARTING_RESOURCE)
+				   && state.conqueredScenarios().size() < 4)
+					continue;
+				fallbackPool.push_back(c);
+			}
+			for(int i = static_cast<int>(fallbackPool.size()) - 1; i > 0; --i)
+				std::swap(fallbackPool[i], fallbackPool[rng.nextInt(0, i)]);
+			for(int c : fallbackPool)
+			{
+				if(static_cast<int>(group.size()) >= OPTIONS_PER_GROUP)
+					break;
+				auto bonus = buildBonus(static_cast<BonusCategory>(c), rarity);
+				if(bonus.has_value())
+				{
+					group.push_back(std::move(*bonus));
+					usedInGroup.insert(c);
+				}
+			}
+		}
+		bonusGroups[g] = std::move(group);
+	}
+
+	// Flatten all groups (original + refresh pool) into bonusesToChoose
 	std::vector<CampaignBonus> result;
-	result.reserve(groupCount * OPTIONS_PER_GROUP);
+	result.reserve(totalGroups * OPTIONS_PER_GROUP);
 	for(const auto & group : bonusGroups)
 		result.insert(result.end(), group.begin(), group.end());
-	return result;
+
+	travelOut.bonusesToChoose = std::move(result);
+	travelOut.originalGroupCount = groupCount;
+	travelOut.groupRarities.clear();
+	travelOut.groupRarities.reserve(allGroupRarities.size());
+	for(const auto & r : allGroupRarities)
+		travelOut.groupRarities.push_back(static_cast<int8_t>(r));
+
+	logGlobal->info("Roguelike bonuses generated: %d original groups + %d refresh pool groups (%d rounds) = %d total options",
+		groupCount, refreshPoolSize, REFRESH_POOL_ROUNDS, static_cast<int>(travelOut.bonusesToChoose.size()));
 }
 
 // Build a CMapGenOptions with all player/water/size constraints set, but NO template.
@@ -2226,15 +2720,18 @@ std::shared_ptr<CMapGenOptions> createRoguelikeMapGenOptions(
 // Results are shuffled deterministically using stageSeed so the same stage always
 // starts from the same template order, providing reproducible behaviour on the first
 // attempt while cycling through variety when retrying.
-std::vector<const CRmgTemplate *> collectSmallRoguelikeTemplates(CampaignScenarioID scenarioId, int32_t stageSeed, int aiCount)
+// When singleLayerOnly is true, only templates without underground (maxSize.z == 1)
+// are returned — used for early stages to guarantee faster, smaller maps.
+std::vector<const CRmgTemplate *> collectSmallRoguelikeTemplates(CampaignScenarioID scenarioId, int32_t stageSeed, int aiCount, bool singleLayerOnly = false)
 {
 	// Use a probe options object purely to get a player-count-aware filtered list.
-	// We probe with levels=2 (S+U) which is the larger of the two valid small sizes;
-	// templates whose minSize is S (levels=1) have a wider range and also match.
+	// For single-layer mode we probe with levels=1; otherwise levels=2 (S+U) which
+	// is the larger of the two valid small sizes and also matches S-only templates
+	// whose total area falls within the range.
 	CMapGenOptions probe;
 	probe.setWidth(CMapHeader::MAP_SIZE_SMALL);
 	probe.setHeight(CMapHeader::MAP_SIZE_SMALL);
-	probe.setLevels(2);
+	probe.setLevels(singleLayerOnly ? 1 : 2);
 	probe.setWaterContent(EWaterContent::NONE);
 	probe.setCompOnlyPlayerCount(0);
 	probe.setHumanOrCpuPlayerCount(static_cast<si8>(1 + aiCount));
@@ -2244,12 +2741,18 @@ std::vector<const CRmgTemplate *> collectSmallRoguelikeTemplates(CampaignScenari
 	// Keep only templates whose minimum size is at most Small (36×36) — this
 	// excludes "any-size" templates whose minSize is Medium or larger, which would
 	// cram too many large zones into a tiny 36×36 map and cause connectivity failures.
+	// When singleLayerOnly is set, also reject any template whose max size includes
+	// underground (z > 1).
 	candidates.erase(
 		std::remove_if(candidates.begin(), candidates.end(),
-			[](const CRmgTemplate * t)
+			[singleLayerOnly](const CRmgTemplate * t)
 			{
 				const auto [minSz, maxSz] = t->getMapSizes();
-				return minSz.x > CMapHeader::MAP_SIZE_SMALL || minSz.y > CMapHeader::MAP_SIZE_SMALL;
+				if(minSz.x > CMapHeader::MAP_SIZE_SMALL || minSz.y > CMapHeader::MAP_SIZE_SMALL)
+					return true;
+				if(singleLayerOnly && maxSz.z > 1)
+					return true;
+				return false;
 			}),
 		candidates.end());
 
@@ -2519,6 +3022,20 @@ void CampaignState::updateAffinityWeights(CampaignScenarioID mapId)
 				continue;
 
 			auto & [cat, sub] = *key;
+			const bool wasChosen = (flatIdx == chosenFlat);
+
+			// CREATURE category: skip untracked or at-baseline creatures on miss.
+			// Only decay creatures previously boosted above AFFINITY_BASE.
+			if(cat == AFFINITY_CAT_CREATURE && !wasChosen)
+			{
+				auto catIt = roguelikeAffinityWeights.find(cat);
+				if(catIt == roguelikeAffinityWeights.end())
+					continue;
+				auto subIt = catIt->second.find(sub);
+				if(subIt == catIt->second.end() || subIt->second <= AFFINITY_BASE)
+					continue;
+			}
+
 			int & weight = roguelikeAffinityWeights[cat][sub];
 			const int oldWeight = (weight == 0) ? AFFINITY_BASE : weight;
 			if(weight == 0)
@@ -2526,7 +3043,6 @@ void CampaignState::updateAffinityWeights(CampaignScenarioID mapId)
 
 			const int rIdx = std::clamp(static_cast<int>(bonuses[flatIdx].roguelikeRarity), 0, 5);
 
-			const bool wasChosen = (flatIdx == chosenFlat);
 			if(wasChosen)
 			{
 				if(weight < AFFINITY_MAX[rIdx])
@@ -2534,14 +3050,20 @@ void CampaignState::updateAffinityWeights(CampaignScenarioID mapId)
 			}
 			else
 			{
-				if(weight > AFFINITY_MIN[rIdx])
-					weight = std::max(weight - AFFINITY_DECAY[rIdx], AFFINITY_MIN[rIdx]);
+				const int floor = (cat == AFFINITY_CAT_CREATURE) ? AFFINITY_BASE : AFFINITY_MIN[rIdx];
+				if(weight > floor)
+					weight = std::max(weight - AFFINITY_DECAY[rIdx], floor);
 			}
 
-			const char * catName = (cat >= 0 && cat <= 3) ? AFFINITY_CAT_NAMES[cat] : "?";
+			const char * catName = (cat >= 0 && cat <= 4) ? AFFINITY_CAT_NAMES[cat] : "?";
 			std::string subName;
 			if(cat == AFFINITY_CAT_PRIMARY_SKILL && sub >= 0 && sub < 4)
 				subName = PRIMARY_STAT_NAMES[sub];
+			else if(cat == AFFINITY_CAT_CREATURE)
+			{
+				const auto * cr = CreatureID(sub).toCreature();
+				subName = cr ? cr->getNameSingularTranslated() : ("cid" + std::to_string(sub));
+			}
 			else
 				subName = "tier" + std::to_string(sub);
 
@@ -2558,12 +3080,17 @@ void CampaignState::updateAffinityWeights(CampaignScenarioID mapId)
 	logGlobal->info("Roguelike AFFINITY state after update (scenario=%d):", mapId.getNum());
 	for(const auto & [cat, subs] : roguelikeAffinityWeights)
 	{
-		const char * catName = (cat >= 0 && cat <= 3) ? AFFINITY_CAT_NAMES[cat] : "?";
+		const char * catName = (cat >= 0 && cat <= 4) ? AFFINITY_CAT_NAMES[cat] : "?";
 		std::string line = "  " + std::string(catName) + ": ";
 		for(const auto & [sub, w] : subs)
 		{
 			if(cat == AFFINITY_CAT_PRIMARY_SKILL && sub >= 0 && sub < 4)
 				line += std::string(PRIMARY_STAT_NAMES[sub]) + "=" + std::to_string(w) + " ";
+			else if(cat == AFFINITY_CAT_CREATURE)
+			{
+				const auto * cr = CreatureID(sub).toCreature();
+				line += (cr ? cr->getNameSingularTranslated() : ("cid" + std::to_string(sub))) + "=" + std::to_string(w) + " ";
+			}
 			else
 				line += "tier" + std::to_string(sub) + "=" + std::to_string(w) + " ";
 		}
@@ -2584,7 +3111,7 @@ void CampaignState::initAffinityFromHeroSpecialty()
 	if(!hero)
 		return;
 
-	static constexpr int SPECIALTY_INITIAL_WEIGHT = 120;
+	static constexpr int SPECIALTY_INITIAL_WEIGHT = 140;
 
 	for(const auto & bonus : hero->specialty)
 	{
@@ -2604,8 +3131,13 @@ void CampaignState::initAffinityFromHeroSpecialty()
 		roguelikeAffinityWeights[AFFINITY_CAT_TOWN_CREATURES][tier] = SPECIALTY_INITIAL_WEIGHT;
 		roguelikeAffinityWeights[AFFINITY_CAT_CREATURE_STAT_BUFF][tier] = SPECIALTY_INITIAL_WEIGHT;
 
-		logGlobal->info("Roguelike AFFINITY: hero '%s' specialty creature '%s' (tier %d) → initial weight %d for GROWTH/TOWN/BUFF",
-			hero->getNameTranslated(), creature->getNameSingularTranslated(), tier, SPECIALTY_INITIAL_WEIGHT);
+		roguelikeAffinityWeights[AFFINITY_CAT_CREATURE][creatureLimiter->creatureID.getNum()] = SPECIALTY_INITIAL_WEIGHT;
+		for(const auto & upg : creature->upgrades)
+			roguelikeAffinityWeights[AFFINITY_CAT_CREATURE][upg.getNum()] = SPECIALTY_INITIAL_WEIGHT;
+
+		logGlobal->info("Roguelike AFFINITY: hero '%s' specialty creature '%s' (tier %d, cid %d) → initial weight %d for GROWTH/TOWN/BUFF/CREATURE",
+			hero->getNameTranslated(), creature->getNameSingularTranslated(), tier,
+			creatureLimiter->creatureID.getNum(), SPECIALTY_INITIAL_WEIGHT);
 		return;
 	}
 
@@ -2621,9 +3153,13 @@ void CampaignState::setCurrentMapAsConquered(std::vector<CGHeroInstance *> heroe
 	});
 
 	logGlobal->info("Scenario %d of campaign %s (%s) has been completed", currentMap->getNum(), getFilename(), getNameTranslated());
+	logGlobal->info("[PromoteTrace] setCurrentMapAsConquered ENTRY: promotedStageRules.size()=%d stageRulePromotionDone=%d",
+		static_cast<int>(promotedStageRules.size()), stageRulePromotionDone ? 1 : 0);
 
 	if(isRoguelikeCampaign())
 	{
+		stageRulePromotionDone = false;
+		mergedStageRules.clear();
 		updateAffinityWeights(*currentMap);
 
 		// EXTRA_REWARD_GROUPS lifecycle:
@@ -2748,33 +3284,47 @@ void CampaignState::setCurrentMapAsConquered(std::vector<CGHeroInstance *> heroe
 					// Accumulate full projected army: hero innate + fixedArmy + MONSTER bonuses.
 					std::map<CreatureID, int32_t> armyMap;
 
-					const HeroTypeID lockedHero = getLockedHero();
-					if(lockedHero.hasValue() && hasFixedHeroArmy(lockedHero))
+					if(hasBuiltInRule(RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY))
 					{
-						for(const auto & [cid, cnt] : getFixedHeroArmy(lockedHero))
-							armyMap[resolveUpgrade(cid)] += cnt;
+						armyMap[CreatureID::AZURE_DRAGON] = 1;
+						for(const auto & pb : snapshotBonuses)
+						{
+							if(pb.getType() != CampaignBonusType::MONSTER) continue;
+							const auto & m = pb.getValue<CampaignBonusCreatures>();
+							if(m.creature == CreatureID::AZURE_DRAGON)
+								armyMap[CreatureID::AZURE_DRAGON] += m.amount;
+						}
 					}
-					else if(lockedHero.hasValue())
+					else
 					{
-						const CHero * heroType = LIBRARY->heroh->objects[lockedHero.getNum()].get();
-						if(heroType)
-							for(const auto & stack : heroType->initialArmy)
-								if(stack.creature.hasValue())
-									armyMap[resolveUpgrade(stack.creature)] +=
-										static_cast<int32_t>((stack.minAmount + stack.maxAmount + 1) / 2);
-					}
+						const HeroTypeID lockedHero = getLockedHero();
+						if(lockedHero.hasValue() && hasFixedHeroArmy(lockedHero))
+						{
+							for(const auto & [cid, cnt] : getFixedHeroArmy(lockedHero))
+								armyMap[resolveUpgrade(cid)] += cnt;
+						}
+						else if(lockedHero.hasValue())
+						{
+							const CHero * heroType = LIBRARY->heroh->objects[lockedHero.getNum()].get();
+							if(heroType)
+								for(const auto & stack : heroType->initialArmy)
+									if(stack.creature.hasValue())
+										armyMap[resolveUpgrade(stack.creature)] +=
+											static_cast<int32_t>((stack.minAmount + stack.maxAmount + 1) / 2);
+						}
 
-					for(const auto & pb : snapshotBonuses)
-					{
-						if(pb.getType() != CampaignBonusType::MONSTER) continue;
-						const auto & m = pb.getValue<CampaignBonusCreatures>();
-						armyMap[resolveUpgrade(m.creature)] += m.amount;
-					}
+						for(const auto & pb : snapshotBonuses)
+						{
+							if(pb.getType() != CampaignBonusType::MONSTER) continue;
+							const auto & m = pb.getValue<CampaignBonusCreatures>();
+							armyMap[resolveUpgrade(m.creature)] += m.amount;
+						}
 
-					// Remove excluded creatures.
-					for(const auto & pb : snapshotBonuses)
-						if(pb.getType() == CampaignBonusType::EXCLUDE_CREATURE)
-							armyMap.erase(pb.getValue<CampaignBonusExcludeCreature>().creature);
+						// Remove excluded creatures.
+						for(const auto & pb : snapshotBonuses)
+							if(pb.getType() == CampaignBonusType::EXCLUDE_CREATURE)
+								armyMap.erase(pb.getValue<CampaignBonusExcludeCreature>().creature);
+					}
 
 					auto it = armyMap.find(val.creature);
 					if(it != armyMap.end() && it->second > 0)
@@ -2888,23 +3438,6 @@ void CampaignState::setCurrentMapAsConquered(std::vector<CGHeroInstance *> heroe
 				}
 				addPersistentBonus(bonus);
 			}
-			else if(t == CampaignBonusType::DOUBLE_STARTING_GOLD)
-			{
-				int32_t total = 0;
-				for(const auto & pb : snapshotBonuses)
-					if(pb.getType() == CampaignBonusType::RESOURCE
-					   && pb.getValue<CampaignBonusStartingResources>().resource == GameResID(EGameResID::GOLD))
-						total += pb.getValue<CampaignBonusStartingResources>().amount;
-				if(total > 0)
-				{
-					CampaignBonusStartingResources extra;
-					extra.resource = GameResID(EGameResID::GOLD);
-					extra.amount = total;
-					addPersistentBonus(CampaignBonus(extra));
-					logGlobal->info("  DOUBLE_STARTING_GOLD: snapshot=+%d gold", total);
-				}
-				addPersistentBonus(bonus);
-			}
 			else if(t == CampaignBonusType::DOUBLE_STARTING_RESOURCE)
 			{
 				const auto & val = bonus.getValue<CampaignBonusDoubleStartingResource>();
@@ -2964,6 +3497,10 @@ void CampaignState::setCurrentMapAsConquered(std::vector<CGHeroInstance *> heroe
 			scenarioHeroPool[*currentMap].push_back(node);
 		}
 	}
+
+	logGlobal->info("[PromoteTrace] setCurrentMapAsConquered EXIT: promotedStageRules.size()=%d stageRulePromotionDone=%d conqueredCount=%d",
+		static_cast<int>(promotedStageRules.size()), stageRulePromotionDone ? 1 : 0,
+		static_cast<int>(mapsConquered.size()));
 }
 
 std::optional<CampaignBonus> CampaignState::getBonus(CampaignScenarioID which) const
@@ -3053,6 +3590,12 @@ std::unique_ptr<CMap> CampaignState::getMap(CampaignScenarioID scenarioId, IGame
 					aiCount = 1; aiGroupCount = 1; break;
 			}
 		}
+		else if(scenarioId.getNum() < 3)
+		{
+			// Early stages (Stage 1–3): 1 or 2 AI for faster, smaller games.
+			aiCount = static_cast<int>((seed32 >> 16) % 2) + 1;
+			aiGroupCount = aiCount;
+		}
 		else
 		{
 			const int roll = static_cast<int>((seed32 >> 16) % 10);
@@ -3080,16 +3623,21 @@ std::unique_ptr<CMap> CampaignState::getMap(CampaignScenarioID scenarioId, IGame
 		// Templates are shuffled deterministically using stageSeed, so the first attempt
 		// always uses the same template for a given stage (reproducible), while failures
 		// automatically cycle to the next candidate without re-seeding stageSeed.
-		std::vector<const CRmgTemplate *> candidates = collectSmallRoguelikeTemplates(scenarioId, stageSeed, aiCount);
+		// Early stages (0–2) are restricted to single-layer (no underground) templates
+		// so the maps are smaller and play out faster.
+		const bool earlyStage = scenarioId.getNum() < 3;
+		std::vector<const CRmgTemplate *> candidates = collectSmallRoguelikeTemplates(scenarioId, stageSeed, aiCount, earlyStage);
 
 		// --- Guaranteed fallback: the built-in roguelike template, found by name iteration
 		// (CRmgTemplateStorage stores keys as "scope:name" so a bare-name lookup fails).
 		// Append it at the END so it is used only after all random candidates are exhausted.
-		// For ≤4 total players use the richer vcmi roguelike template; for 5+ players fall
-		// back to the wider heroes3 "Small Ring" (supports 2-8 players on S maps).
+		// Early stages use "7SB0b" (single-layer, supports 2-6 players).
+		// For later stages: ≤4 total players use the richer vcmi roguelike template;
+		// for 5+ players fall back to the wider heroes3 "Small Ring" (2-8 players on S maps).
 		const char * fallbackName =
-			(1 + aiCount <= 4) ? "Small Ring (Rich, High Guard, Small U Pocket)"
-			                   : "Small Ring";
+			earlyStage            ? "7SB0b"
+			: (1 + aiCount <= 4)  ? "Small Ring (Rich, High Guard, Small U Pocket)"
+			                      : "Small Ring";
 		const CRmgTemplate * reliableTemplate = findTemplateByName(fallbackName);
 		if(reliableTemplate)
 		{
@@ -3121,6 +3669,7 @@ std::unique_ptr<CMap> CampaignState::getMap(CampaignScenarioID scenarioId, IGame
 					if(isDraftLocked() && getLockedFaction().isValid())
 						options->setStartingTownForPlayer(PlayerColor(1), getLockedFaction());
 				}
+				options->setLevels(earlyStage ? 1 : 2);
 				options->setMapTemplate(tmpl);
 					logGlobal->info("Roguelike generation attempt %d: template='%s' contentSeed=%d",
 						totalAttempt, tmpl->getName(), contentSeed);
@@ -3153,6 +3702,24 @@ std::unique_ptr<CMap> CampaignState::getMap(CampaignScenarioID scenarioId, IGame
 						}
 					}
 				}
+
+			const auto & stageRulesForScaling = getStageRules(scenarioId);
+			if(std::find(stageRulesForScaling.begin(), stageRulesForScaling.end(),
+			             RoguelikeStageRuleType::NEUTRAL_POWER_REDUCED) != stageRulesForScaling.end())
+			{
+				logGlobal->info("Roguelike stage %d: NEUTRAL_POWER_REDUCED: applying -40%% to neutral creatures", scenarioId.getNum());
+				for(const auto & obj : result->objects)
+				{
+					if(!obj) continue;
+					auto * creature = dynamic_cast<CGCreature *>(obj.get());
+					if(!creature) continue;
+					for(auto & [slot, stack] : creature->stacks)
+					{
+						const int newCount = static_cast<int>(stack->getCount() * 0.6f + 0.5f);
+						stack->setCount(std::max(1, newCount));
+					}
+				}
+			}
 
 				// Append stage rules to the map description so they're visible in the scenario info panel.
 				const auto & stageRulesList = getStageRules(scenarioId);
@@ -3300,7 +3867,7 @@ void CampaignState::setCurrentMap(CampaignScenarioID which)
 			initAffinityFromHeroSpecialty();
 
 		auto & currentScenario = const_cast<CampaignScenario &>(scenario(which));
-		currentScenario.travelOptions.bonusesToChoose = buildRoguelikeBonuses(*this, which);
+		buildRoguelikeBonuses(*this, which, currentScenario.travelOptions);
 	}
 
 	currentMap = which;
@@ -3322,13 +3889,23 @@ void CampaignState::setCurrentMapBonuses(const std::vector<ui8> & which)
 		if(isRoguelikeCampaign() && currentMap.has_value() && scenario(*currentMap).travelOptions.startOptions == CampaignStartOptions::START_BONUS)
 		{
 			auto & currentScenario = const_cast<CampaignScenario &>(scenario(*currentMap));
-			currentScenario.travelOptions.bonusesToChoose = buildRoguelikeBonuses(*this, *currentMap);
+			buildRoguelikeBonuses(*this, *currentMap, currentScenario.travelOptions);
 		}
 		return;
 	}
 
 	chosenCampaignBonuses[*currentMap] = which.front();
 	chosenCampaignBonusesGroups[*currentMap] = which;
+
+	if(isRoguelikeCampaign() && currentMap.has_value())
+	{
+		const auto & bonuses = scenario(*currentMap).travelOptions.bonusesToChoose;
+		for(const auto & id : which)
+		{
+			if(id < bonuses.size() && bonuses[id].getType() == CampaignBonusType::COMPLETION_TICKET)
+				gainRoguelikeTicket();
+		}
+	}
 }
 
 void CampaignState::applyExtraHeroFixedChoices(CampaignScenarioID mapId, const std::map<int, HeroTypeID> & choices)
@@ -3695,26 +4272,36 @@ void CampaignState::addPersistentBonus(const CampaignBonus & bonus)
 			}
 			break;
 		}
-		case CampaignBonusType::EXTRA_HERO_FIXED_CHOICE:
-		case CampaignBonusType::EXTRA_HERO_PRIMARY_SKILL:
-		case CampaignBonusType::EXTRA_HERO_SECONDARY_SKILL:
-		case CampaignBonusType::EXTRA_HERO_SPELL:
-		case CampaignBonusType::DOUBLE_HERO_EXP:
-		case CampaignBonusType::DOUBLE_CREATURE_GROWTH:
-		case CampaignBonusType::DOUBLE_TOWN_CREATURES:
-		case CampaignBonusType::DOUBLE_CREATURE_BUFF:
-		case CampaignBonusType::DOUBLE_INCOME:
-		case CampaignBonusType::DOUBLE_STARTING_GOLD:
-		case CampaignBonusType::DOUBLE_STARTING_RESOURCE:
-		case CampaignBonusType::RETREAT_RECOVERY:
-		{
-			// Once per campaign; defensive dedup.
-			for(const auto & existing : persistentBonuses)
-				if(existing.getType() == bonus.getType())
-					return;
-			break;
-		}
-		case CampaignBonusType::DOUBLE_CREATURE_STACK:
+	case CampaignBonusType::EXTRA_HERO_FIXED_CHOICE:
+	case CampaignBonusType::EXTRA_HERO_PRIMARY_SKILL:
+	case CampaignBonusType::EXTRA_HERO_SECONDARY_SKILL:
+	case CampaignBonusType::EXTRA_HERO_SPELL:
+	case CampaignBonusType::DOUBLE_HERO_EXP:
+	case CampaignBonusType::DOUBLE_CREATURE_GROWTH:
+	case CampaignBonusType::DOUBLE_TOWN_CREATURES:
+	case CampaignBonusType::DOUBLE_INCOME:
+	case CampaignBonusType::DOUBLE_STARTING_GOLD:
+	case CampaignBonusType::DOUBLE_STARTING_RESOURCE:
+	case CampaignBonusType::RETREAT_RECOVERY:
+	{
+		// Once per campaign; defensive dedup.
+		for(const auto & existing : persistentBonuses)
+			if(existing.getType() == bonus.getType())
+				return;
+		break;
+	}
+	case CampaignBonusType::DOUBLE_CREATURE_BUFF:
+	{
+		int maxCount = hasPromotedStageRule(RoguelikeStageRuleType::MELEE_SPEED_BONUS) ? 2 : 1;
+		int count = 0;
+		for(const auto & existing : persistentBonuses)
+			if(existing.getType() == bonus.getType())
+				++count;
+		if(count >= maxCount)
+			return;
+		break;
+	}
+	case CampaignBonusType::DOUBLE_CREATURE_STACK:
 		{
 			// Up to 2 per campaign.
 			int count = 0;
@@ -3754,6 +4341,8 @@ void CampaignState::addPersistentBonus(const CampaignBonus & bonus)
 			}
 			break;
 		}
+		case CampaignBonusType::COMPLETION_TICKET:
+			return;
 		default:
 			break;
 	}
@@ -4012,9 +4601,8 @@ void CampaignState::refreshStageContentSeed(CampaignScenarioID scenario)
 void CampaignState::generateAllStageRules() const
 {
 	static constexpr int POOL_SIZE = static_cast<int>(RoguelikeStageRuleType::COUNT);
-	static constexpr int FIRST_ONE_RULE_STAGE = 5;
+	static constexpr int FIRST_ONE_RULE_STAGE = 0;
 	static constexpr int FIRST_TWO_RULE_STAGE = 10;
-	static constexpr int FIRST_THREE_RULE_STAGE = 15;
 	static constexpr int MAX_STAGE = 20;
 
 	int32_t seed = 0;
@@ -4049,8 +4637,8 @@ void CampaignState::generateAllStageRules() const
 		int ruleCount;
 		if(stage == MAX_STAGE && roguelikeBossType == RoguelikeBossType::CRUCIBLE)
 			ruleCount = 6;
-		else if(stage >= FIRST_THREE_RULE_STAGE)
-			ruleCount = 3;
+		else if(stage == MAX_STAGE)
+			ruleCount = 0;
 		else if(stage >= FIRST_TWO_RULE_STAGE)
 			ruleCount = 2;
 		else
@@ -4078,12 +4666,80 @@ const std::vector<RoguelikeStageRuleType> & CampaignState::getStageRules(Campaig
 	if(stageRules.empty())
 		generateAllStageRules();
 
+	if(promotedStageRules.empty())
+	{
+		auto it = stageRules.find(scenario);
+		if(it != stageRules.end())
+			return it->second;
+		static const std::vector<RoguelikeStageRuleType> empty;
+		return empty;
+	}
+
+	auto mit = mergedStageRules.find(scenario);
+	if(mit != mergedStageRules.end())
+		return mit->second;
+
+	auto & merged = mergedStageRules[scenario];
+	merged = promotedStageRules;
+	auto it = stageRules.find(scenario);
+	if(it != stageRules.end())
+		merged.insert(merged.end(), it->second.begin(), it->second.end());
+	return merged;
+}
+
+const std::vector<RoguelikeStageRuleType> & CampaignState::getRawStageRules(CampaignScenarioID scenario) const
+{
+	if(stageRules.empty())
+		generateAllStageRules();
+
 	auto it = stageRules.find(scenario);
 	if(it != stageRules.end())
 		return it->second;
 
 	static const std::vector<RoguelikeStageRuleType> empty;
 	return empty;
+}
+
+void CampaignState::promoteStageRule(RoguelikeStageRuleType rule)
+{
+	if(std::find(promotedStageRules.begin(), promotedStageRules.end(), rule) == promotedStageRules.end())
+		promotedStageRules.push_back(rule);
+	stageRulePromotionDone = true;
+	mergedStageRules.clear();
+	logGlobal->info("[PromoteTrace] promoteStageRule: rule=%d total=%d",
+		static_cast<int>(rule), static_cast<int>(promotedStageRules.size()));
+}
+
+void CampaignState::skipStageRulePromotion()
+{
+	stageRulePromotionDone = true;
+	logGlobal->info("[PromoteTrace] skipStageRulePromotion: promotedRules=%d",
+		static_cast<int>(promotedStageRules.size()));
+}
+
+bool CampaignState::hasPromotedStageRule(RoguelikeStageRuleType rule) const
+{
+	return std::find(promotedStageRules.begin(), promotedStageRules.end(), rule) != promotedStageRules.end();
+}
+
+void CampaignState::setPromotedRuleTierChoice(RoguelikeStageRuleType rule, int choice)
+{
+	promotedRuleTierChoices[rule] = choice;
+	logGlobal->info("[PromoteTrace] setPromotedRuleTierChoice: rule=%d choice=%d",
+		static_cast<int>(rule), choice);
+}
+
+int CampaignState::getPromotedRuleTierChoice(RoguelikeStageRuleType rule) const
+{
+	auto it = promotedRuleTierChoices.find(rule);
+	if(it != promotedRuleTierChoices.end())
+		return it->second;
+	return -1;
+}
+
+bool CampaignState::hasPromotedRuleTierChoice(RoguelikeStageRuleType rule) const
+{
+	return promotedRuleTierChoices.count(rule) > 0;
 }
 
 int CampaignState::getNerfedCreatureTier(CampaignScenarioID scenario) const
@@ -4199,66 +4855,88 @@ std::string getBossMechanicsText(RoguelikeBossType boss)
 	}
 }
 
+std::string getStageRuleNegativeText(RoguelikeStageRuleType rule)
+{
+	std::string full = getStageRuleDisplayText(rule);
+	auto pos = full.find(" | ");
+	if(pos != std::string::npos)
+		return full.substr(0, pos);
+	return full;
+}
+
 std::string getStageRuleDisplayText(RoguelikeStageRuleType rule)
 {
 	switch(rule)
 	{
-		case RoguelikeStageRuleType::BAN_EARTH_AIR_MAGIC:       return "Earth and Air magic banned";
-		case RoguelikeStageRuleType::BAN_FIRE_WATER_MAGIC:      return "Fire and Water magic banned";
-		case RoguelikeStageRuleType::BAN_EARTH_WATER_MAGIC:     return "Earth and Water magic banned";
-		case RoguelikeStageRuleType::BAN_EARTH_FIRE_MAGIC:      return "Earth and Fire magic banned";
-		case RoguelikeStageRuleType::BAN_WATER_AIR_MAGIC:       return "Water and Air magic banned";
-		case RoguelikeStageRuleType::BAN_FIRE_AIR_MAGIC:        return "Fire and Air magic banned";
-		case RoguelikeStageRuleType::SPELL_COST_TRIPLE:         return "Mana pool reduced to 1/3";
-		case RoguelikeStageRuleType::SPELL_DAMAGE_QUARTERED:    return "Spell damage reduced to 1/4";
-		case RoguelikeStageRuleType::MAX_SPELL_LEVEL_2:         return "Max spell level: 2";
-		case RoguelikeStageRuleType::MANA_REGEN_HALVED:         return "Mana regeneration halved";
-		case RoguelikeStageRuleType::MORALE_PENALTY:            return "Morale -2";
-		case RoguelikeStageRuleType::LUCK_PENALTY:              return "Luck -2";
-		case RoguelikeStageRuleType::NO_FLEE_NO_SURRENDER:      return "Cannot flee or surrender";
-		case RoguelikeStageRuleType::CREATURES_SPEED_MINUS_2:   return "Creature speed -2";
-		case RoguelikeStageRuleType::GOLD_INCOME_HALVED:        return "All income halved";
-		case RoguelikeStageRuleType::BUILDING_COST_DOUBLED:     return "Building gold cost doubled";
-		case RoguelikeStageRuleType::RESOURCE_INCOME_HALVED:    return "Resource income halved (excl. gold)";
-		case RoguelikeStageRuleType::CREATURE_GROWTH_HALVED:    return "Creature growth halved";
-		case RoguelikeStageRuleType::KNOWLEDGE_CAP_2:           return "Knowledge capped at 2";
-		case RoguelikeStageRuleType::SPELL_POWER_CAP_2:         return "Spell Power capped at 2";
-		case RoguelikeStageRuleType::ATTACK_CAP_3:              return "Attack capped at 3";
-		case RoguelikeStageRuleType::DEFENSE_CAP_3:             return "Defense capped at 3";
-		case RoguelikeStageRuleType::XP_GAIN_HALVED:            return "XP gain halved";
-		case RoguelikeStageRuleType::SIGHT_RADIUS_REDUCED:      return "Sight -3, lookout towers 1/3";
-		case RoguelikeStageRuleType::MOVEMENT_REDUCED:          return "Movement -500/day";
-		case RoguelikeStageRuleType::NULLIFY_ARTIFACTS:         return "Artifacts disabled";
-		case RoguelikeStageRuleType::AI_DOUBLE_ARMY:            return "AI army doubled";
-		case RoguelikeStageRuleType::AI_DOUBLE_EXPERIENCE:      return "AI experience doubled";
-		case RoguelikeStageRuleType::AI_EXTRA_GROWTH:           return "AI creature growth +100%";
-		case RoguelikeStageRuleType::AI_FULL_VISION:            return "AI has full map vision";
-		case RoguelikeStageRuleType::AI_INCOME_DOUBLED:         return "AI income doubled";
-		case RoguelikeStageRuleType::AI_DOUBLE_RESOURCE:        return "AI resource income doubled";
-		case RoguelikeStageRuleType::AI_MOVEMENT_INCREASED:     return "AI movement +300/day";
-		case RoguelikeStageRuleType::AI_SPELL_POWER_INCREASED:  return "AI Spell Power +6";
-		case RoguelikeStageRuleType::AI_KNOWLEDGE_INCREASED:    return "AI Knowledge +8";
-		case RoguelikeStageRuleType::AI_ATTACK_INCREASED:       return "AI Attack +4";
-		case RoguelikeStageRuleType::AI_DEFENSE_INCREASED:      return "AI Defense +4";
-		case RoguelikeStageRuleType::AI_EXTRA_ARTIFACT:         return "AI heroes get extra artifacts";
-		case RoguelikeStageRuleType::HERO_FATIGUE_TRIPLED:      return "Hero fatigue tripled (60% decay)";
-		case RoguelikeStageRuleType::RANDOM_TIER_STATS_HALVED:  return "A random creature tier stats halved";
-		case RoguelikeStageRuleType::STARTING_ARMY_HALVED:      return "Starting army count halved";
-		case RoguelikeStageRuleType::TOWN_CREATURE_COUNT_HALVED:return "Town creature count halved";
-		case RoguelikeStageRuleType::MOVEMENT_CAP_2500:         return "Movement capped at 2500/day";
-		case RoguelikeStageRuleType::AI_CREATURES_SPEED_PLUS_2: return "AI creature speed +2";
-		case RoguelikeStageRuleType::MOST_BUFFED_TIER_GROWTH_HALVED: return "Most buffed tier growth halved";
-		case RoguelikeStageRuleType::NEUTRAL_CREATURE_TIER_UPGRADE:  return "Neutral creatures upgraded one tier";
-		case RoguelikeStageRuleType::STARTING_RESOURCE_ZEROED:  return "One starting resource zeroed";
-		case RoguelikeStageRuleType::ATK_DEF_HALVED:            return "Attack & Defense halved";
-		case RoguelikeStageRuleType::POWER_KNOWLEDGE_HALVED:    return "Spell Power & Knowledge halved";
-		case RoguelikeStageRuleType::NEUTRAL_CREATURES_EMPOWERED: return "Neutrals x3 power, +1 tier";
-		case RoguelikeStageRuleType::GOLD_ZERO_CITYHALL_NO_CAPITOL: return "0 gold, City Hall built, no Capitol";
-		case RoguelikeStageRuleType::WALL_DAMAGE_ASYMMETRY:     return "Arrow tower damage halved";
-		case RoguelikeStageRuleType::RANGED_DAMAGE_REDUCED:     return "Ranged damage -30%";
-		case RoguelikeStageRuleType::MELEE_SPEED_BONUS:         return "Non-ranged creature speed +2";
-		case RoguelikeStageRuleType::AI_FULL_MANA_REGEN:       return "AI mana fully restored daily";
-		case RoguelikeStageRuleType::AI_FATIGUE_REDUCED:       return "AI fatigue halved";
+		case RoguelikeStageRuleType::BAN_EARTH_AIR_MAGIC:       return "Earth & Air cost x4 | Fire & Water spell dmg +30%";
+		case RoguelikeStageRuleType::BAN_FIRE_WATER_MAGIC:      return "Fire & Water cost x4 | Earth & Air spell dmg +30%";
+		case RoguelikeStageRuleType::BAN_EARTH_WATER_MAGIC:     return "Earth & Water cost x4 | Fire & Air spell dmg +30%";
+		case RoguelikeStageRuleType::BAN_EARTH_FIRE_MAGIC:      return "Earth & Fire cost x4 | Water & Air spell dmg +30%";
+		case RoguelikeStageRuleType::BAN_WATER_AIR_MAGIC:       return "Water & Air cost x4 | Fire & Earth spell dmg +30%";
+		case RoguelikeStageRuleType::BAN_FIRE_AIR_MAGIC:        return "Fire & Air cost x4 | Earth & Water spell dmg +30%";
+		case RoguelikeStageRuleType::SPELL_COST_TRIPLE:         return "Mana pool 1/3 | All heroes Knowledge set to 8";
+		case RoguelikeStageRuleType::SPELL_DAMAGE_QUARTERED:    return "Spell damage 1/4 | Heroes learn all Lv4-5 spells";
+		case RoguelikeStageRuleType::MAX_SPELL_LEVEL_2:         return "Max spell level: 2 | Spell duration +2";
+		case RoguelikeStageRuleType::MANA_REGEN_HALVED:         return "Mana regen halved | Knowledge +3";
+		case RoguelikeStageRuleType::MORALE_PENALTY:            return "Morale -2 | Mixed creatures no morale penalty";
+		case RoguelikeStageRuleType::LUCK_PENALTY:              return "Luck -2 | Lucky strike damage doubled";
+		case RoguelikeStageRuleType::NO_FLEE_NO_SURRENDER:      return "Cannot flee/surrender | Commander exp +50%";
+		case RoguelikeStageRuleType::CREATURES_SPEED_MINUS_2:   return "Creature speed -2 | Ranged damage +30%";
+		case RoguelikeStageRuleType::GOLD_INCOME_HALVED:        return "All gold income -40% | Starting gold +60%";
+		case RoguelikeStageRuleType::BUILDING_COST_DOUBLED:     return "Building cost x2 | AI starts with 3 fewer buildings";
+		case RoguelikeStageRuleType::RESOURCE_INCOME_HALVED:    return "Resource income halved | Building cost -10%";
+		case RoguelikeStageRuleType::CREATURE_GROWTH_HALVED:    return "Growth halved | Town creature count +40%";
+		case RoguelikeStageRuleType::KNOWLEDGE_CAP_2:           return "Knowledge cap 2 | AI hero +3 ATK +3 DEF";
+		case RoguelikeStageRuleType::SPELL_POWER_CAP_2:         return "Spell Power cap 2 | AI 30% mana regen/day";
+		case RoguelikeStageRuleType::ATTACK_CAP_3:              return "Attack cap 3 | Human creature base DEF = 3";
+		case RoguelikeStageRuleType::DEFENSE_CAP_3:             return "Defense cap 3 | Human creature base ATK = 3";
+		case RoguelikeStageRuleType::XP_GAIN_HALVED:            return "XP gain halved | Double Hero EXP bonus cap x2";
+		case RoguelikeStageRuleType::SIGHT_RADIUS_REDUCED:      return "Sight -3, towers 1/3 | Movement +30%";
+		case RoguelikeStageRuleType::MOVEMENT_REDUCED:          return "Movement -500 | Basic Pathfinding (stackable)";
+		case RoguelikeStageRuleType::NULLIFY_ARTIFACTS:         return "Artifacts disabled | Neutral damage -30%";
+		case RoguelikeStageRuleType::AI_DOUBLE_ARMY:            return "AI army x2 | AI gold income -30%";
+		case RoguelikeStageRuleType::AI_DOUBLE_EXPERIENCE:      return "AI exp +30% | AI cannot attack player in week 1";
+		case RoguelikeStageRuleType::AI_EXTRA_GROWTH:           return "AI growth +60% | AI hero starting exp halved";
+		case RoguelikeStageRuleType::AI_FULL_VISION:            return "AI full vision | Player gains an AI ally";
+		case RoguelikeStageRuleType::AI_INCOME_DOUBLED:         return "AI income x2 | AI movement limited in week 1";
+		case RoguelikeStageRuleType::AI_DOUBLE_RESOURCE:        return "AI resources x2 | Mine guards halved";
+		case RoguelikeStageRuleType::AI_MOVEMENT_INCREASED:     return "AI movement +300 | AI fatigue +20%";
+		case RoguelikeStageRuleType::AI_SPELL_POWER_INCREASED:  return "AI SP +6 | AI creature speed -2";
+		case RoguelikeStageRuleType::AI_KNOWLEDGE_INCREASED:    return "AI Knowledge +8 | Primary Skill bonus drop rate +15%";
+		case RoguelikeStageRuleType::AI_ATTACK_INCREASED:       return "AI Attack +4 | Double ATK bonus cap x2";
+		case RoguelikeStageRuleType::AI_DEFENSE_INCREASED:      return "AI Defense +4 | Double DEF bonus cap x2";
+		case RoguelikeStageRuleType::AI_EXTRA_ARTIFACT:         return "AI extra artifacts | Artifact bonus drop rate +10%";
+		case RoguelikeStageRuleType::HERO_FATIGUE_TRIPLED:      return "Fatigue x3 | Max 1 hero recruitment per turn";
+		case RoguelikeStageRuleType::RANDOM_TIER_STATS_HALVED:  return "Random tier stats halved | That tier cost -50%";
+		case RoguelikeStageRuleType::STARTING_ARMY_HALVED:      return "Starting army halved | Double Stack bonus cap x3";
+		case RoguelikeStageRuleType::TOWN_CREATURE_COUNT_HALVED:return "Town creatures halved | Creature growth +25%";
+		case RoguelikeStageRuleType::MOVEMENT_CAP_2500:         return "Movement cap 3000 | Sight radius +3";
+		case RoguelikeStageRuleType::AI_CREATURES_SPEED_PLUS_2: return "AI speed +2 | AI can't take player mines 2 weeks";
+		case RoguelikeStageRuleType::MOST_BUFFED_TIER_GROWTH_HALVED: return "Best tier growth halved | That tier stats +30%";
+		case RoguelikeStageRuleType::NEUTRAL_CREATURE_TIER_UPGRADE:  return "Neutrals +1 tier | Neutral kill exp +50%";
+		case RoguelikeStageRuleType::STARTING_RESOURCE_ZEROED:  return "One resource zeroed | Resource income +10%";
+		case RoguelikeStageRuleType::ATK_DEF_HALVED:            return "ATK & DEF -30% | SP & KN +30%";
+		case RoguelikeStageRuleType::POWER_KNOWLEDGE_HALVED:    return "SP & KN halved | ATK & DEF +30%";
+		case RoguelikeStageRuleType::NEUTRAL_CREATURES_EMPOWERED: return "Neutrals x2, +1 tier | Neutral kill exp +70%";
+		case RoguelikeStageRuleType::GOLD_ZERO_CITYHALL_NO_CAPITOL: return "0 gold, City Hall | Gold income bonus +10%";
+		case RoguelikeStageRuleType::WALL_DAMAGE_ASYMMETRY:     return "Tower dmg halved | Garrison hero DEF +30%";
+		case RoguelikeStageRuleType::RANGED_DAMAGE_REDUCED:     return "Ranged dmg -30% | Ranged creature speed +4";
+		case RoguelikeStageRuleType::MELEE_SPEED_BONUS:         return "Melee speed +2 | Double Creature Buff cap +1";
+		case RoguelikeStageRuleType::AI_FULL_MANA_REGEN:        return "AI full mana daily | Player creature speed +2";
+		case RoguelikeStageRuleType::AI_FATIGUE_REDUCED:        return "AI fatigue halved | AI daily movement -100";
+		case RoguelikeStageRuleType::LOW_TIER_STATS_REDUCED:    return "T1-T4 creature stats -30%";
+		case RoguelikeStageRuleType::SMALL_STACK_PRAYER:        return "Stacks <=5 get Prayer (+4 ATK/DEF/Speed)";
+		case RoguelikeStageRuleType::FLYING_LUCK_BONUS:         return "Flying units Luck +3";
+		case RoguelikeStageRuleType::AI_FLEE_WILLINGNESS:        return "AI flee willingness +++ | First surrender free";
+		case RoguelikeStageRuleType::MARKET_BUILDING_COSTLY:     return "Marketplace cost x2 | Market trade 50% cheaper";
+		case RoguelikeStageRuleType::NEUTRAL_POWER_REDUCED:      return "Neutral power -40% | Gain 5 upgraded T6 creatures";
+		case RoguelikeStageRuleType::AI_DAILY_EXPERIENCE:        return "AI heroes +500 XP daily | Secondary Skill drop x2";
+		case RoguelikeStageRuleType::AI_TIER2_STATS_BUFFED:      return "AI T2 stats +50% | Creature Def Buff drop x2";
+		case RoguelikeStageRuleType::AI_TIER3_STATS_BUFFED:      return "AI T3 stats +30% | Creature Atk Buff drop x2";
+		case RoguelikeStageRuleType::AI_LUCK_INCREASED:          return "AI Luck +1 | Breath attack range +1";
+		case RoguelikeStageRuleType::EXTRA_RETALIATION_ALL:      return "All +1 retaliation | Chosen tier no retaliation";
+		case RoguelikeStageRuleType::ENCHANTER_ON_RECRUIT:       return "Hired heroes +3 Enchanters | Chosen creature Aging";
+		case RoguelikeStageRuleType::AI_TIER4_SPEED_BUFFED:      return "AI T4 speed +2 | Chosen tier speed +2";
 		default: return "Unknown rule";
 	}
 }
@@ -4320,6 +4998,9 @@ std::string getBuiltInRuleShortText(RoguelikeBuiltInRuleType rule)
 		case RoguelikeBuiltInRuleType::RANGED_ONLY_ARCHERY:          return "Archer's Creed";
 		case RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY:            return "Dragon Lord";
 		case RoguelikeBuiltInRuleType::OBELISK_SIGHT_MOVEMENT_CAP:   return "Obelisk Vision";
+		case RoguelikeBuiltInRuleType::NO_DWELLING_PREREQUISITES:    return "Free Architect";
+		case RoguelikeBuiltInRuleType::STARTING_TIER7_DWELLING:      return "Ancient Citadel";
+		case RoguelikeBuiltInRuleType::HERO_EXP_BONUS_30:            return "Veteran";
 		default: return "Unknown rule";
 	}
 }
@@ -4335,13 +5016,13 @@ std::string getBuiltInRuleDisplayText(RoguelikeBuiltInRuleType rule)
 		case RoguelikeBuiltInRuleType::FIXED_INCOME_4000:
 			return "Steady Economy: Daily gold income fixed at 4000. Gold income bonuses ignored. Monday Gold Reserve still applies.";
 		case RoguelikeBuiltInRuleType::AIR_EARTH_MAGIC_DOUBLE_DAMAGE:
-			return "Glass Cannon Mage: Start with Adv Air + Earth magic + random Tome (Air/Earth). Own troops take double damage.";
+			return "Glass Cannon Mage: Start with Adv Air + Earth magic + random Tome (Air/Earth). Own troops take 50% more damage.";
 		case RoguelikeBuiltInRuleType::BUILDING_COST_RECRUITMENT:
 			return "Spartan Camp: Fewer starting town buildings = cheaper recruitment (0 buildings = 5% cost, +12% per building).";
 		case RoguelikeBuiltInRuleType::BARRACKS_ONLY:
 			return "Barracks Commander: Only dwelling buildings can be built (no dependencies). Town creatures +50%.";
 		case RoguelikeBuiltInRuleType::THIRD_MOVEMENT_DIMENSION_DOOR:
-			return "Dimension Walker: Movement x1/3. All heroes know Dimension Door (1/3 mana cost). Secondary skill reward rate doubled.";
+			return "Dimension Walker: Movement x1/3. All heroes know Dimension Door (1/3 mana cost) + Basic Mysticism. Secondary skill reward rate doubled.";
 		case RoguelikeBuiltInRuleType::DOMINANCE_LIVES_NO_WALLS:
 			return "Gladiator: Dominance victory +1 life (cap 5). Non-dominance win -1 life. Friendly wall damage doubled. Creature growth -25%.";
 		case RoguelikeBuiltInRuleType::SINGLE_SLOT_DOUBLE_GROWTH:
@@ -4351,31 +5032,37 @@ std::string getBuiltInRuleDisplayText(RoguelikeBuiltInRuleType rule)
 		case RoguelikeBuiltInRuleType::DOUBLE_INCOME_NO_EARLY_GROWTH:
 			return "Investor: Daily gold income doubled. Zero creature growth for the first week.";
 		case RoguelikeBuiltInRuleType::AUTO_CAPTURE_ZONE_MINES:
-			return "Conqueror: Capturing a town claims all mines in its zone. Starting resources (excl. gold) set to 0. Resource income +60%.";
+			return "Conqueror: Capturing a town claims all mines in its zone. Starting resources (excl. gold) set to 0. Resource income bonus +30%.";
 		case RoguelikeBuiltInRuleType::NEUTRAL_BLESSED_DOUBLE_HP:
-			return "Monster Hunter: Neutrals have permanent Adv Prayer (+4 ATK/DEF/SPD), double HP, tier+1. 50% chance to drop an artifact on kill.";
+			return "Monster Hunter: Neutrals have permanent Adv Prayer (+4 ATK/DEF/SPD), tier+1. 50% chance to drop an artifact on kill.";
 		case RoguelikeBuiltInRuleType::DOUBLE_SPELL_HALF_CREATURE_DMG:
-			return "Arcane Dominion: Spell damage doubled. Creature damage halved. Start with a random spell damage orb.";
+			return "Arcane Dominion: Spell damage +80%. Creature damage halved. Start with a random spell damage orb.";
 		case RoguelikeBuiltInRuleType::FLY_SPELL_LATE_NO_GROWTH:
 			return "Eagle Eye: Start with Fly spell (1/3 cost) + Basic Air Magic. After week 2, creature growth becomes 0.";
 		case RoguelikeBuiltInRuleType::HERO_CAP_2_EXTRA_HERO:
 			return "Dynamic Duo: Hero cap is 2. Start with an extra hero + Basic Learning.";
 		case RoguelikeBuiltInRuleType::TOWN_COUNT_GROWTH_SCALING:
-			return "Empire Builder: Base creature growth -40%. Each town owned adds +40% growth.";
+			return "Empire Builder: Base creature growth -40%. Each additional town adds +40% growth.";
 		case RoguelikeBuiltInRuleType::FIRE_MAGIC_ONLY:
 			return "Pyromancer: Basic Fire Magic + Fire spellbook + Knowledge +2. Other magic schools disabled.";
 		case RoguelikeBuiltInRuleType::WATER_MAGIC_ONLY:
 			return "Hydromancer: Basic Water Magic + Water spellbook + Knowledge +2. Other magic schools disabled.";
 		case RoguelikeBuiltInRuleType::ATK_DEF_DOUBLED_SP_KN_HALVED:
-			return "Brute Force: Campaign ATK/DEF primary skill bonuses doubled. SP/KN total halved. Double ATK/DEF rewards can appear twice; Double SP/KN rewards removed.";
+			return "Brute Force: Campaign ATK/DEF bonuses doubled. SP/KN total halved.";
 		case RoguelikeBuiltInRuleType::NO_RANGED_SPEED_BONUS:
 			return "Blitz Rush: No ranged creatures allowed. All creature speed +2. Attacks cannot be retaliated.";
 		case RoguelikeBuiltInRuleType::RANGED_ONLY_ARCHERY:
 			return "Archer's Creed: Only ranged creatures allowed. Main hero gets Basic Archery + Golden Bow.";
 		case RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY:
-			return "Dragon Lord: Start with 1 Azure Dragon. Normal recruitment and growth.";
+			return "Dragon Lord: Start with 1 Azure Dragon. Normal recruitment and growth. Dragon stat bonuses available from Epic/Legendary rewards (3%).";
 		case RoguelikeBuiltInRuleType::OBELISK_SIGHT_MOVEMENT_CAP:
 			return "Obelisk Vision: Area around all obelisks revealed at start. Daily movement capped at 1500.";
+		case RoguelikeBuiltInRuleType::NO_DWELLING_PREREQUISITES:
+			return "Free Architect: All dwellings (T1-T7) require no prerequisite buildings — only gold and resources.";
+		case RoguelikeBuiltInRuleType::STARTING_TIER7_DWELLING:
+			return "Ancient Citadel: Starting town begins with T7 dwelling pre-built (prerequisite buildings are NOT included).";
+		case RoguelikeBuiltInRuleType::HERO_EXP_BONUS_30:
+			return "Veteran: All hero experience gains +30% (including opening bonuses and in-game battles/events). No drawback — ideal for beginners.";
 		default:
 			return "Unknown built-in rule";
 	}
@@ -4485,6 +5172,107 @@ bool CampaignHeader::restrictedGarrisonsForAI() const
 int CampaignHeader::getMaxHeroesOnMapOverride() const
 {
 	return maxHeroesOnMapOverride;
+}
+
+void CampaignState::setRefreshCosts(int32_t gold, int32_t ore, int32_t wood, int64_t exp)
+{
+	refreshCostGold = gold;
+	refreshCostOre = ore;
+	refreshCostWood = wood;
+	refreshCostExp = exp;
+}
+
+void CampaignState::appendRefreshGroups(CampaignScenarioID scenarioId, int count, int8_t requestedRarity)
+{
+	// Rare fallback when pre-generated pool is exhausted.
+	// Generates simple safe bonuses (gold, resources, exp, primary skills)
+	// that never conflict with previous selections.
+	auto & travel = const_cast<CampaignScenario &>(scenario(scenarioId)).travelOptions;
+	auto & rng = CRandomGenerator::getDefault();
+
+	const int stage = scenarioId.getNum();
+	const bool isBossNow = CampaignState::isBossStage(scenarioId);
+	ui8 previousDifficulty = 4;
+	if(isBossNow)
+		previousDifficulty = 3;
+	else if(stage > 0)
+	{
+		CampaignScenarioID prev(stage - 1);
+		previousDifficulty = getScenarioDifficulty(prev).value_or(scenario(prev).difficulty);
+	}
+
+	static const std::array<int, 6> GOLD_VALS   = {300, 500, 750, 1000, 1500, 2000};
+	static const std::array<int, 6> RES_VALS    = {3,   5,   8,   10,   15,   20};
+	static const std::array<int, 6> EXP_VALS    = {100, 250, 500, 750, 1000, 1500};
+	static const std::array<int, 6> PSKILL_VALS = {1,   1,   2,   2,   3,    4};
+
+	const auto strongestHero = HeroTypeID::CAMP_STRONGEST;
+
+	for(int i = 0; i < count; ++i)
+	{
+		const auto rarity = (requestedRarity >= 0 && requestedRarity < 6)
+			? static_cast<RoguelikeBonusRarity>(requestedRarity)
+			: rollRarity(rng, previousDifficulty);
+		const int r = static_cast<int>(rarity);
+		travel.groupRarities.push_back(static_cast<int8_t>(rarity));
+
+		auto makeRes = [&](EGameResID res, int base) {
+			const int jitter = rng.nextInt(-2, 2) * (r >= 3 ? 2 : 1);
+			CampaignBonus b(CampaignBonusStartingResources{GameResID(res), std::max(1, base + jitter)});
+			b.roguelikeRarity = static_cast<int8_t>(r);
+			return b;
+		};
+		auto makeGold = [&](int base) {
+			const int jitter = rng.nextInt(-3, 3) * 50;
+			CampaignBonus b(CampaignBonusStartingResources{GameResID(EGameResID::GOLD), std::max(100, base + jitter)});
+			b.roguelikeRarity = static_cast<int8_t>(r);
+			return b;
+		};
+		auto makeExp = [&](int base) {
+			const int jitter = rng.nextInt(-2, 2) * 50;
+			CampaignBonus b(CampaignBonusHeroExperience{strongestHero, static_cast<TExpType>(std::max(50, base + jitter))});
+			b.roguelikeRarity = static_cast<int8_t>(r);
+			return b;
+		};
+		auto makePSkill = [&](int stat, int amount) {
+			CampaignBonusPrimarySkill ps;
+			ps.hero = strongestHero;
+			ps.amounts.fill(0);
+			ps.amounts[stat] = static_cast<uint8_t>(amount);
+			CampaignBonus b(ps);
+			b.roguelikeRarity = static_cast<int8_t>(r);
+			return b;
+		};
+		auto makeCommon = [&](int base) {
+			const int jitter = rng.nextInt(-1, 2);
+			CampaignBonus b(CampaignBonusStartingResources{GameResID(EGameResID::COMMON), std::max(1, base + jitter)});
+			b.roguelikeRarity = static_cast<int8_t>(r);
+			return b;
+		};
+
+		// Shuffle a variety of options so each fallback group looks different
+		std::vector<CampaignBonus> options;
+		options.push_back(makeGold(GOLD_VALS[r]));
+		options.push_back(makeRes(EGameResID::ORE, RES_VALS[r]));
+		options.push_back(makeRes(EGameResID::WOOD, RES_VALS[r]));
+		options.push_back(makeCommon(RES_VALS[r]));
+		options.push_back(makeExp(EXP_VALS[r]));
+		options.push_back(makePSkill(0, PSKILL_VALS[r]));
+		options.push_back(makePSkill(1, PSKILL_VALS[r]));
+		options.push_back(makePSkill(2, PSKILL_VALS[r]));
+		options.push_back(makePSkill(3, PSKILL_VALS[r]));
+
+		// Pick 5 distinct options randomly
+		for(int j = static_cast<int>(options.size()) - 1; j > 0; --j)
+		{
+			int k = rng.nextInt(0, j);
+			std::swap(options[j], options[k]);
+		}
+		for(int j = 0; j < 5 && j < static_cast<int>(options.size()); ++j)
+			travel.bonusesToChoose.push_back(options[j]);
+	}
+	logGlobal->info("Roguelike appendRefreshGroups: added %d fallback groups, total bonuses now %d",
+		count, static_cast<int>(travel.bonusesToChoose.size()));
 }
 
 VCMI_LIB_NAMESPACE_END

@@ -10,6 +10,7 @@
 
 #include "../StdInc.h"
 
+#include "../../../lib/CPlayerState.h"
 #include "../../../lib/IGameSettings.h"
 #include "../../../lib/mapObjects/MapObjects.h"
 #include "../../../lib/spells/ISpellMechanics.h"
@@ -266,7 +267,9 @@ bool HeroManager::canRecruitHero(const CGTownInstance * town) const
 	if(!town || !townHasFreeTavern(town))
 		return false;
 
-	if(cc->getResourceAmount(EGameResID::GOLD) < GameConstants::HERO_GOLD_COST)
+	const auto * ps = cc->getPlayerState(aiNk->playerID);
+	const int hireCost = GameConstants::HERO_GOLD_COST * (1 << ps->heroHiresThisDay);
+	if(cc->getResourceAmount(EGameResID::GOLD) < hireCost)
 		return false;
 
 	if(heroCapReached())

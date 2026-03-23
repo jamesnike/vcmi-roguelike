@@ -17,6 +17,7 @@
 #include "../Behaviors/CaptureObjectsBehavior.h"
 #include "../Goals/RecruitHero.h"
 #include "../Goals/DismissHero.h"
+#include "../../../lib/CPlayerState.h"
 #include "../Goals/Composition.h"
 #include "../Goals/CaptureObject.h"
 #include "../Markers/DefendTown.h"
@@ -428,8 +429,10 @@ void DefenceBehavior::evaluateRecruitingHero(Goals::TGoalVec & tasks, const HitM
 	if (threat.turn > 0 || town->getGarrisonHero() || town->getVisitingHero())
 		return;
 	
+	const auto * ps = ai->cb->getPlayerState(ai->playerID);
+	const int hireCost = GameConstants::HERO_GOLD_COST * (1 << ps->heroHiresThisDay);
 	if(town->hasBuilt(BuildingID::TAVERN)
-		&& ai->cb->getResourceAmount(EGameResID::GOLD) > GameConstants::HERO_GOLD_COST)
+		&& ai->cb->getResourceAmount(EGameResID::GOLD) > hireCost)
 	{
 		auto heroesInTavern = ai->cb->getAvailableHeroes(town);
 

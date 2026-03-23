@@ -324,21 +324,6 @@ bool CVCMIServer::prepareToStartGame()
 
 			if(si->campState->isRoguelikeCampaign())
 			{
-				// Default starter bonuses for a fresh roguelike run: 2% gold, 5% resource income.
-				// Guard with existence check instead of conqueredScenarios().empty() to
-				// prevent accumulation on ABANDON+retry of the first scenario.
-				bool hasIncomeGold = false;
-				bool hasIncomeWoodOre = false;
-				for(const auto & pb : si->campState->getPersistentBonuses())
-				{
-					if(pb.getType() == CampaignBonusType::INCOME_GOLD) hasIncomeGold = true;
-					if(pb.getType() == CampaignBonusType::INCOME_WOODORE) hasIncomeWoodOre = true;
-				}
-				if(!hasIncomeGold)
-					si->campState->addPersistentBonus(CampaignBonus(CampaignBonusIncomeGold{20}));   // 2% (deci-pct)
-				if(!hasIncomeWoodOre)
-					si->campState->addPersistentBonus(CampaignBonus(CampaignBonusIncomeWoodOre{50})); // 5% (deci-pct)
-
 				logGlobal->info("Roguelike campaign start: scenario=%d draftLocked=%d lockedFaction=%d lockedHero=%d",
 					campaignMap.getNum(),
 					si->campState->isDraftLocked() ? 1 : 0,

@@ -106,17 +106,33 @@ enum class RoguelikeStageRuleType : uint8_t
 	AI_FULL_MANA_REGEN,
 	AI_FATIGUE_REDUCED,
 
+	LOW_TIER_STATS_REDUCED,
+	SMALL_STACK_PRAYER,
+	FLYING_LUCK_BONUS,
+
+	AI_FLEE_WILLINGNESS,
+	MARKET_BUILDING_COSTLY,
+	NEUTRAL_POWER_REDUCED,
+	AI_DAILY_EXPERIENCE,
+	AI_TIER2_STATS_BUFFED,
+	AI_TIER3_STATS_BUFFED,
+	AI_LUCK_INCREASED,
+	EXTRA_RETALIATION_ALL,
+	ENCHANTER_ON_RECRUIT,
+	AI_TIER4_SPEED_BUFFED,
+
 	COUNT
 };
 
 DLL_LINKAGE std::string getStageRuleDisplayText(RoguelikeStageRuleType rule);
+DLL_LINKAGE std::string getStageRuleNegativeText(RoguelikeStageRuleType rule);
 
 enum class RoguelikeBuiltInRuleType : uint8_t
 {
 	QUARTER_GOLD_MINE_BONUS,          // 1: Starting gold 1/4, +2000g per any mine capture
 	HALF_MOVEMENT_BATTLE_BONUS,       // 2: Movement halved, +1000 per battle
 	FIXED_INCOME_4000,                // 3: Fixed 4000g/day, Monday Gold Reserve still applies
-	AIR_EARTH_MAGIC_DOUBLE_DAMAGE,    // 4: Adv Air+Earth + random Tome, own troops take double damage
+	AIR_EARTH_MAGIC_DOUBLE_DAMAGE,    // 4: Adv Air+Earth + random Tome, own troops take 50% more damage
 	BUILDING_COST_RECRUITMENT,        // 5: Fewer starting-town buildings = cheaper recruitment
 	BARRACKS_ONLY,                    // 6: Only barracks buildings, town creature +50%
 	THIRD_MOVEMENT_DIMENSION_DOOR,    // 7: Movement 1/3, Dimension Door (1/3 cost), 2x skill reward rate
@@ -124,12 +140,12 @@ enum class RoguelikeBuiltInRuleType : uint8_t
 	SINGLE_SLOT_DOUBLE_GROWTH,        // 9: Single army slot, +50% growth, +50% creature stats
 	PORTAL_ARMY_LOSS_TOWN_PORTAL,     // 10: Portal -15% army, Town Portal (1/3 cost) + Basic Earth Magic
 	DOUBLE_INCOME_NO_EARLY_GROWTH,    // 11: Double gold income, zero growth for first week
-	AUTO_CAPTURE_ZONE_MINES,          // 12: Capture town = capture mines, resources 0, income +60%
-	NEUTRAL_BLESSED_DOUBLE_HP,        // 13: Neutrals: permanent prayer, double HP, tier+1, 50% artifact drop
-	DOUBLE_SPELL_HALF_CREATURE_DMG,   // 14: Spell damage x2, creature damage /2, random spell orb
+	AUTO_CAPTURE_ZONE_MINES,          // 12: Capture town = capture mines, resources 0, income +30%
+	NEUTRAL_BLESSED_DOUBLE_HP,        // 13: Neutrals: permanent prayer, tier+1, 50% artifact drop
+	DOUBLE_SPELL_HALF_CREATURE_DMG,   // 14: Spell damage +80%, creature damage /2, random spell orb
 	FLY_SPELL_LATE_NO_GROWTH,         // 15: Fly (1/3 cost) + Basic Air Magic, zero growth after week 2
 	HERO_CAP_2_EXTRA_HERO,            // 16: Hero cap 2, extra hero + Basic Learning
-	TOWN_COUNT_GROWTH_SCALING,        // 17: Growth -40% base, +40% per town owned
+	TOWN_COUNT_GROWTH_SCALING,        // 17: Growth -40% base, +40% per additional town
 	FIRE_MAGIC_ONLY,                  // 18: Fire magic + spellbook + Knowledge +2, other schools disabled
 	WATER_MAGIC_ONLY,                 // 19: Water magic + spellbook + Knowledge +2, other schools disabled
 	ATK_DEF_DOUBLED_SP_KN_HALVED,     // 20: Campaign ATK/DEF bonuses doubled, SP/KN total /2, double ATK/DEF x2 cap
@@ -137,6 +153,9 @@ enum class RoguelikeBuiltInRuleType : uint8_t
 	RANGED_ONLY_ARCHERY,              // 22: Ranged creatures only, Basic Archery + Golden Bow
 	AZURE_DRAGON_ONLY,                // 23: Start with 1 Azure Dragon, normal recruitment/growth
 	OBELISK_SIGHT_MOVEMENT_CAP,       // 24: Obelisk vicinity revealed, daily movement cap 1500
+	NO_DWELLING_PREREQUISITES,        // 25: Dwellings require no prerequisite buildings, T5-7 growth +50%
+	STARTING_TIER7_DWELLING,          // 26: Starting town has T7 dwelling pre-built, T5-7 recruit cost -30%
+	HERO_EXP_BONUS_30,                // 27: Hero experience +30% (opening bonuses + in-game), beginner-friendly
 	COUNT
 };
 
@@ -281,6 +300,9 @@ struct DLL_LINKAGE CampaignTravel
 	std::set<ArtifactID> artifactsKeptByHero;
 	std::vector<CampaignBonus> bonusesToChoose;
 
+	int originalGroupCount = 0; // how many groups are "real" selections (rest are refresh pool)
+	std::vector<int8_t> groupRarities; // rarity per group (original + refresh pool)
+
 	WhatHeroKeeps whatHeroKeeps;
 	CampaignStartOptions startOptions = CampaignStartOptions::NONE; //1 - start bonus, 2 - traveling hero, 3 - hero options
 	PlayerColor playerColor = PlayerColor::NEUTRAL; //only for startOptions == 1
@@ -295,6 +317,11 @@ struct DLL_LINKAGE CampaignTravel
 		if (h.hasFeature(Handler::Version::CAMPAIGN_BONUSES))
 		{
 			h & bonusesToChoose;
+		}
+		if (h.hasFeature(Handler::Version::ROGUELIKE_REFRESH_BONUSES))
+		{
+			h & originalGroupCount;
+			h & groupRarities;
 		}
 		else
 		{
@@ -444,6 +471,10 @@ class DLL_LINKAGE CampaignState : public Campaign
 	/// decrements it. When it reaches 0 the campaign is over (total defeat).
 	int roguelikeLives = 5;
 
+	/// Completion tickets for roguelike campaigns. Starts at 2. Using one instantly
+	/// wins the current stage (same as DEV WIN). Cannot be used on boss stages.
+	int roguelikeTickets = 2;
+
 	/// Quick Dominance Victory: if true, the player wins when their strongest hero+army
 	/// strength exceeds 125% of the strongest AI army strength, checked each turn after day 14.
 	bool quickDominanceVictory = false;
@@ -461,14 +492,18 @@ class DLL_LINKAGE CampaignState : public Campaign
 	/// is in flight, so visitPlayerEndsGame can skip the manual-victory bonus.
 	bool autoAdventureInProgress = false;
 
+	/// Transient flag (not serialized). True while a USE_COMPLETION_TICKET cheat-win
+	/// is in flight, so visitPlayerEndsGame can spend the ticket on both server and client.
+	bool completionTicketInProgress = false;
+
 	/// Per-stage random rules (player debuffs / AI buffs). Generated deterministically
-	/// from stageSeed so they persist across retries. Display stages 6-10: 1 rule, 11-15: 2 rules, 16+: 3 rules.
+	/// from stageSeed so they persist across retries. Stages 1-5: 1 rule, 6-10: 2 rules, 11+: 3 rules.
 	/// Internal indices are 0-based (display = internal + 1).
 	mutable std::map<CampaignScenarioID, std::vector<RoguelikeStageRuleType>> stageRules;
 
 	/// Per-category affinity weights for self-reinforcing bonus sub-option probabilities.
-	/// Outer key: affinity category (0=PRIMARY_SKILL, 1=CREATURE_GROWTH, 2=TOWN_CREATURES, 3=CREATURE_STAT_BUFF).
-	/// Inner key: sub-option ID (stat index 0-3 for primary skills, tier 1-7 for creature categories).
+	/// Outer key: affinity category (0=PRIMARY_SKILL, 1=CREATURE_GROWTH, 2=TOWN_CREATURES, 3=CREATURE_STAT_BUFF, 4=CREATURE).
+	/// Inner key: sub-option ID (stat index 0-3 for primary skills, tier 1-7 for tier-based categories, CreatureID for CREATURE).
 	/// Missing entries default to AFFINITY_BASE (100).
 	std::map<int, std::map<int, int>> roguelikeAffinityWeights;
 
@@ -479,6 +514,29 @@ class DLL_LINKAGE CampaignState : public Campaign
 
 	/// Three candidates generated from stageSeeds[0] at campaign creation.
 	std::vector<RoguelikeBuiltInRuleType> builtInRuleCandidates;
+
+	/// Stage rules promoted to permanent by the player after each stage completion.
+	/// Applied before per-stage temp rules but after earlier promoted rules (FIFO).
+	std::vector<RoguelikeStageRuleType> promotedStageRules;
+
+	/// Tier or creature choices made when promoting stage rules that require a selection.
+	/// Key = promoted rule type, Value = tier (1-7) or creature index chosen by player.
+	std::map<RoguelikeStageRuleType, int> promotedRuleTierChoices;
+
+	/// Resources spent on refresh rerolls during opening reward selection.
+	/// Subtracted from starting resources when campaign bonuses are applied.
+	int32_t refreshCostGold = 0;
+	int32_t refreshCostOre = 0;
+	int32_t refreshCostWood = 0;
+	int64_t refreshCostExp = 0;
+
+	/// Whether the player has already made the promote/skip choice for the current stage.
+	/// Reset to false when advancing to a new stage.
+	bool stageRulePromotionDone = false;
+
+	/// Lazily-built merge of promotedStageRules + per-stage generated rules.
+	/// Invalidated when promotedStageRules changes.
+	mutable std::map<CampaignScenarioID, std::vector<RoguelikeStageRuleType>> mergedStageRules;
 
 	/// Cache for roguelike stage map headers — rebuilt lazily, not serialized.
 	/// Avoids running the full RMG every time the lobby queries map info for a stage.
@@ -554,6 +612,10 @@ public:
 	void spendRoguelikeLife() { if(roguelikeLives > 0) --roguelikeLives; }
 	void gainRoguelikeLife(int cap = 5) { if(roguelikeLives < cap) ++roguelikeLives; }
 	bool roguelikeDefeated() const { return isRoguelikeCampaign() && roguelikeLives <= 0; }
+	int getRoguelikeTickets() const { return roguelikeTickets; }
+	void spendRoguelikeTicket() { if(roguelikeTickets > 0) --roguelikeTickets; }
+	void gainRoguelikeTicket() { if(roguelikeTickets < 2) ++roguelikeTickets; }
+	bool hasRoguelikeTickets() const { return roguelikeTickets > 0; }
 	int32_t getRoguelikeStartingTownObjectID() const { return roguelikeStartingTownObjectID; }
 	void setRoguelikeStartingTownObjectID(int32_t id) { roguelikeStartingTownObjectID = id; }
 	bool getQuickDominanceVictory() const { return quickDominanceVictory; }
@@ -573,6 +635,8 @@ public:
 
 	bool isAutoAdventureInProgress() const { return autoAdventureInProgress; }
 	void setAutoAdventureInProgress(bool v) { autoAdventureInProgress = v; }
+	bool isCompletionTicketInProgress() const { return completionTicketInProgress; }
+	void setCompletionTicketInProgress(bool v) { completionTicketInProgress = v; }
 
 	std::optional<RoguelikeBuiltInRuleType> getBuiltInRule() const { return builtInRule; }
 	void setBuiltInRule(RoguelikeBuiltInRuleType rule) { builtInRule = rule; }
@@ -580,8 +644,32 @@ public:
 	const std::vector<RoguelikeBuiltInRuleType> & getBuiltInRuleCandidates() const { return builtInRuleCandidates; }
 	void generateBuiltInRuleCandidates();
 
+	void promoteStageRule(RoguelikeStageRuleType rule);
+	void skipStageRulePromotion();
+	bool isStageRulePromotionDone() const { return stageRulePromotionDone; }
+	const std::vector<RoguelikeStageRuleType> & getPromotedStageRules() const { return promotedStageRules; }
+	bool hasPromotedStageRule(RoguelikeStageRuleType rule) const;
+	void setPromotedRuleTierChoice(RoguelikeStageRuleType rule, int choice);
+	int getPromotedRuleTierChoice(RoguelikeStageRuleType rule) const;
+	bool hasPromotedRuleTierChoice(RoguelikeStageRuleType rule) const;
+	/// Returns raw per-stage generated rules WITHOUT promoted rules merged in.
+	const std::vector<RoguelikeStageRuleType> & getRawStageRules(CampaignScenarioID scenario) const;
+
+	void setRefreshCosts(int32_t gold, int32_t ore, int32_t wood, int64_t exp);
+	int32_t getRefreshCostGold() const { return refreshCostGold; }
+	int32_t getRefreshCostOre() const { return refreshCostOre; }
+	int32_t getRefreshCostWood() const { return refreshCostWood; }
+	int64_t getRefreshCostExp() const { return refreshCostExp; }
+
+	/// Generates additional refresh pool groups and appends them to bonusesToChoose
+	/// for the given scenario. Called as fallback when pre-generated pool is exhausted.
+	/// If requestedRarity >= 0, all generated groups will have that rarity.
+	void appendRefreshGroups(CampaignScenarioID scenarioId, int count, int8_t requestedRarity = -1);
+
 	/// Returns the affinity weight for a given category + sub-option, or the default base weight.
 	int getAffinityWeight(int category, int subOption) const;
+	/// Returns the full affinity weights map (for diagnostic logging).
+	const std::map<int, std::map<int, int>> & getAffinityWeights() const { return roguelikeAffinityWeights; }
 	/// Updates affinity weights based on which bonuses were offered vs chosen on the completed stage.
 	void updateAffinityWeights(CampaignScenarioID mapId);
 	/// Pre-seeds affinity weights based on hero's creature specialty (called once at campaign start).
@@ -689,6 +777,24 @@ public:
 		{
 			h & builtInRule;
 			h & builtInRuleCandidates;
+		}
+		if(h.hasFeature(Handler::Version::ROGUELIKE_COMPLETION_TICKET))
+			h & roguelikeTickets;
+		else
+			roguelikeTickets = 2;
+		if(h.hasFeature(Handler::Version::ROGUELIKE_PROMOTED_STAGE_RULES))
+		{
+			h & promotedStageRules;
+			h & stageRulePromotionDone;
+		}
+		if(h.hasFeature(Handler::Version::ROGUELIKE_PROMOTED_RULE_TIER_CHOICES))
+			h & promotedRuleTierChoices;
+		if(h.hasFeature(Handler::Version::ROGUELIKE_REFRESH_BONUSES))
+		{
+			h & refreshCostGold;
+			h & refreshCostOre;
+			h & refreshCostWood;
+			h & refreshCostExp;
 		}
 	}
 };

@@ -702,7 +702,33 @@ void CGHeroInstance::setPropertyDer(ObjProperty what, ObjPropertyID identifier)
 
 int CGHeroInstance::getPrimSkillLevel(PrimarySkill id) const
 {
-	return primarySkills.getSkill(id);
+	int val = primarySkills.getSkill(id);
+
+	if(cb)
+	{
+		const StartInfo * si = cb->getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign())
+		{
+			auto scenario = si->campState->currentScenario();
+			if(scenario)
+			{
+				const auto & rules = si->campState->getStageRules(*scenario);
+				auto hasRule = [&](RoguelikeStageRuleType r) {
+					return std::find(rules.begin(), rules.end(), r) != rules.end();
+				};
+				if(id == PrimarySkill::ATTACK && hasRule(RoguelikeStageRuleType::ATTACK_CAP_3))
+					vstd::amin(val, 3);
+				else if(id == PrimarySkill::DEFENSE && hasRule(RoguelikeStageRuleType::DEFENSE_CAP_3))
+					vstd::amin(val, 3);
+				else if(id == PrimarySkill::KNOWLEDGE && hasRule(RoguelikeStageRuleType::KNOWLEDGE_CAP_2))
+					vstd::amin(val, 2);
+				else if(id == PrimarySkill::SPELL_POWER && hasRule(RoguelikeStageRuleType::SPELL_POWER_CAP_2))
+					vstd::amin(val, 2);
+			}
+		}
+	}
+
+	return val;
 }
 
 double CGHeroInstance::getFightingStrength() const
@@ -924,7 +950,11 @@ bool CGHeroInstance::canCastThisSpell(const spells::Spell * spell) const
 		}
 		return hasBonusOfType(BonusType::SPELL, BonusSubtypeID(spell->getId()));
 	}
-	else if(!cb->isAllowed(spell->getId()))
+
+	if(spell->getLevel() > maxSpellLevel() && !inSpellBook)
+		return false;
+
+	if(!cb->isAllowed(spell->getId()))
 	{
 		if(inSpellBook)
 			return true;
@@ -1117,7 +1147,45 @@ const IObjectInterface * CGHeroInstance::getObject() const
 
 int32_t CGHeroInstance::getSpellCost(const spells::Spell * sp) const
 {
-	return sp->getCost(getSpellSchoolLevel(sp));
+	int32_t cost = sp->getCost(getSpellSchoolLevel(sp));
+
+	if(cb)
+	{
+		const auto * si = cb->getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign())
+		{
+			auto cur = si->campState->currentScenario();
+			if(cur.has_value())
+			{
+				const auto & rules = si->campState->getStageRules(*cur);
+				auto has = [&](RoguelikeStageRuleType r) {
+					return std::find(rules.begin(), rules.end(), r) != rules.end();
+				};
+
+				std::set<SpellSchool> banned;
+				if(has(RoguelikeStageRuleType::BAN_EARTH_AIR_MAGIC))   { banned.insert(SpellSchool::EARTH); banned.insert(SpellSchool::AIR); }
+				if(has(RoguelikeStageRuleType::BAN_FIRE_WATER_MAGIC))  { banned.insert(SpellSchool::FIRE);  banned.insert(SpellSchool::WATER); }
+				if(has(RoguelikeStageRuleType::BAN_EARTH_WATER_MAGIC)) { banned.insert(SpellSchool::EARTH); banned.insert(SpellSchool::WATER); }
+				if(has(RoguelikeStageRuleType::BAN_EARTH_FIRE_MAGIC))  { banned.insert(SpellSchool::EARTH); banned.insert(SpellSchool::FIRE); }
+				if(has(RoguelikeStageRuleType::BAN_WATER_AIR_MAGIC))   { banned.insert(SpellSchool::WATER); banned.insert(SpellSchool::AIR); }
+				if(has(RoguelikeStageRuleType::BAN_FIRE_AIR_MAGIC))    { banned.insert(SpellSchool::FIRE);  banned.insert(SpellSchool::AIR); }
+
+				if(!banned.empty())
+				{
+					for(const auto & school : banned)
+					{
+						if(sp->hasSchool(school))
+						{
+							cost *= 4;
+							break;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return cost;
 }
 
 void CGHeroInstance::pushPrimSkill( PrimarySkill which, int val )

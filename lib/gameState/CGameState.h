@@ -12,6 +12,7 @@
 #include "../bonuses/CBonusSystemNode.h"
 #include "../callback/CNonConstInfoCallback.h"
 #include "../callback/GameCallbackHolder.h"
+#include "../constants/Enumerations.h"
 #include "../entities/artifact/EArtifactClass.h"
 #include "../LoadProgress.h"
 
@@ -177,6 +178,31 @@ public:
 	/// How many times MONDAY_GOLD_RESERVE has triggered this stage (resets per stage).
 	int32_t roguelikeMondayGoldUsedCount = 0;
 
+	/// Whether the player has already used their free surrender this stage (AI_FLEE_WILLINGNESS rule).
+	bool roguelikeFreeSurrenderUsed = false;
+
+	/// Currently active daily event (roguelike mode). NONE if no event today.
+	EDailyEventType currentDailyEvent = EDailyEventType::NONE;
+	/// Extra parameter for events that need it (e.g. which tier for FREE_TIER_RECRUITMENT).
+	int32_t dailyEventParam = 0;
+	/// Tracks which players have already used their free building this day (bitmask by player color).
+	uint8_t freeBuildingUsed = 0;
+
+	/// How many first-week events have fired so far (cap at 2; day-5 guarantee requires >= 1).
+	int32_t firstWeekEventCount = 0;
+	/// AI ceasefire: AI cannot attack human until this day (inclusive).
+	int32_t aiCeaseFireUntilDay = 0;
+	/// AI portal ban: AI cannot use monoliths/gates until this day (inclusive).
+	int32_t aiPortalBanUntilDay = 0;
+	/// AI mine ban: AI cannot capture human-owned mines until this day (inclusive).
+	int32_t aiMineBanUntilDay = 0;
+	/// No-combat challenge: reward day (0 = inactive), and whether violated.
+	int32_t noCombatChallengeRewardDay = 0;
+	bool noCombatChallengeViolated = false;
+	/// No-mines challenge: reward day (0 = inactive), and whether violated.
+	int32_t noMinesChallengeRewardDay = 0;
+	bool noMinesChallengeViolated = false;
+
 	void saveGame(CSaveFile & file) const;
 	void loadGame(CLoadFile & file);
 
@@ -214,6 +240,27 @@ public:
 
 		if (h.hasFeature(Handler::Version::ROGUELIKE_MONDAY_GOLD_RESERVE))
 			h & roguelikeMondayGoldUsedCount;
+
+		if (h.hasFeature(Handler::Version::ROGUELIKE_PROMOTED_RULE_TIER_CHOICES))
+			h & roguelikeFreeSurrenderUsed;
+
+		if (h.hasFeature(Handler::Version::DAILY_EVENTS))
+		{
+			h & currentDailyEvent;
+			h & dailyEventParam;
+		}
+
+		if (h.hasFeature(Handler::Version::FIRST_WEEK_EVENTS))
+		{
+			h & firstWeekEventCount;
+			h & aiCeaseFireUntilDay;
+			h & aiPortalBanUntilDay;
+			h & aiMineBanUntilDay;
+			h & noCombatChallengeRewardDay;
+			h & noCombatChallengeViolated;
+			h & noMinesChallengeRewardDay;
+			h & noMinesChallengeViolated;
+		}
 
 		if(!h.saving && h.loadingGamestate)
 			restoreBonusSystemTree();

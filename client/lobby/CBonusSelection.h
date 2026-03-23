@@ -112,6 +112,8 @@ public:
 	std::shared_ptr<CLabel> labelMapDescription;
 	std::shared_ptr<CTextBox> mapDescription;
 	std::shared_ptr<CTextBox> stageRulesBox;
+	std::shared_ptr<LRClickableArea> stageRulesClickArea;
+	std::string stageRulesPopupText;
 	std::shared_ptr<CLabel> bossLabel;
 	std::shared_ptr<CTextBox> bossDescBox;
 	std::shared_ptr<CTextBox> bossMechanicsBox;
@@ -123,6 +125,26 @@ public:
 	std::vector<int> selectedBonuses;
 	CampaignScenarioID lastBonusScenario = CampaignScenarioID::NONE; // tracks which scenario selectedBonuses belongs to
 	size_t lastBonusListHash = 0; // hash of bonusesToChoose content; reset selectedBonuses when it changes (e.g. ABANDON_STAGE re-rolls)
+
+	// Refresh reroll tracking
+	int32_t refreshSpentGold = 0;
+	int32_t refreshSpentOre = 0;
+	int32_t refreshSpentWood = 0;
+	int64_t refreshSpentExp = 0;
+	int32_t prevRefreshCostGold = 0; // cached cumulative costs from all previous stages
+	int32_t prevRefreshCostOre = 0;
+	int32_t prevRefreshCostWood = 0;
+	int64_t prevRefreshCostExp = 0;
+	std::set<size_t> usedPoolGroups; // indices of pool groups already consumed by refresh
+	std::vector<size_t> groupDisplayStart; // per-group: start index in bonusesToChoose for currently displayed options
+
+	std::vector<std::shared_ptr<CIntObject>> activeRefreshWidgets; // kept alive while popup is open
+
+	int32_t getAccumulatedGold() const;
+	int32_t getAccumulatedOre() const;
+	int32_t getAccumulatedWood() const;
+	int64_t getAccumulatedExp() const;
+	void resetRefreshState();
 	int selectedDraftFaction = -1;
 	int selectedDraftHero = -1;
 	int selectedDraftRuleIndex = -1;

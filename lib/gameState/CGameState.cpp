@@ -181,9 +181,23 @@ void CGameState::preInit(Services * newServices)
 void CGameState::init(const IMapService * mapService, StartInfo * si, IGameRandomizer & gameRandomizer, Load::ProgressAccumulator & progressTracking, bool allowSavingRandomMap)
 {
 	assert(services);
+	if(si->campState && si->campState->isRoguelikeCampaign())
+	{
+		logGlobal->info("[PromoteTrace] CGameState::init BEFORE deepCopy: promotedRules=%d stageRulePromotionDone=%d builtInRule=%d",
+			static_cast<int>(si->campState->getPromotedStageRules().size()),
+			si->campState->isStageRulePromotionDone() ? 1 : 0,
+			si->campState->getBuiltInRule().has_value() ? 1 : 0);
+	}
 	scenarioOps = CMemorySerializer::deepCopy(*si);
 	initialOpts = CMemorySerializer::deepCopy(*si);
 	si = nullptr;
+	if(scenarioOps->campState && scenarioOps->campState->isRoguelikeCampaign())
+	{
+		logGlobal->info("[PromoteTrace] CGameState::init AFTER deepCopy: promotedRules=%d stageRulePromotionDone=%d builtInRule=%d",
+			static_cast<int>(scenarioOps->campState->getPromotedStageRules().size()),
+			scenarioOps->campState->isStageRulePromotionDone() ? 1 : 0,
+			scenarioOps->campState->getBuiltInRule().has_value() ? 1 : 0);
+	}
 	auto & randomGenerator = gameRandomizer.getDefault();
 
 	switch(scenarioOps->mode)
@@ -558,6 +572,9 @@ void CGameState::initDifficulty()
 			auto hasStageRule = [&](RoguelikeStageRuleType rule) {
 				return std::find(stageRules.begin(), stageRules.end(), rule) != stageRules.end();
 			};
+			auto hasPermStageRule = [&](RoguelikeStageRuleType rule) {
+				return scenarioOps->campState->hasPromotedStageRule(rule);
+			};
 
 			for(auto & elem : scenarioOps->playerInfos)
 			{
@@ -565,10 +582,14 @@ void CGameState::initDifficulty()
 				if(hasStageRule(RoguelikeStageRuleType::CREATURE_GROWTH_HALVED))
 					ps.handicap.percentGrowth = 50;
 
+				// Rule 26: TOWN_CREATURE_COUNT_HALVED → creature growth +25% (perm only)
+				if(!ps.isControlledByAI() && hasPermStageRule(RoguelikeStageRuleType::TOWN_CREATURE_COUNT_HALVED))
+					ps.handicap.percentGrowth += 25;
+
 				if(ps.isControlledByAI())
 				{
 					if(hasStageRule(RoguelikeStageRuleType::AI_EXTRA_GROWTH))
-						ps.handicap.percentGrowth += 100;
+						ps.handicap.percentGrowth += 60;
 					if(hasStageRule(RoguelikeStageRuleType::AI_INCOME_DOUBLED))
 						ps.handicap.percentIncome *= 2;
 				}
@@ -768,6 +789,25 @@ void CGameState::initRoguelikeExtraHero(vstd::RNG & randomGenerator)
 
 	int3 extraHeroPos = townVisitablePos; // fallback
 	bool foundFree = false;
+
+	// Helper: test whether a candidate tile is suitable for extra hero placement.
+	auto isSuitableCandidate = [&](const int3 & candidate, bool requireReachable) -> bool
+	{
+		if(!map->isInTheMap(candidate))
+			return false;
+		const TerrainTile & tile = map->getTile(candidate);
+		if(tile.blocked() || !tile.isLand() || !tile.getTerrain()->isPassable())
+			return false;
+		if(tile.visitable())
+			return false;
+		if(heroAtPos(candidate))
+			return false;
+		if(requireReachable && !reachableFromTown[candidate.y * W + candidate.x])
+			return false;
+		return true;
+	};
+
+	// Pass 1: prefer a reachable tile within 5 Manhattan rings of the town gate.
 	for(int radius = 1; radius <= 5 && !foundFree; ++radius)
 	{
 		for(int dx = -radius; dx <= radius && !foundFree; ++dx)
@@ -775,27 +815,39 @@ void CGameState::initRoguelikeExtraHero(vstd::RNG & randomGenerator)
 			for(int dy = -radius; dy <= radius && !foundFree; ++dy)
 			{
 				if(std::abs(dx) + std::abs(dy) != radius)
-					continue; // only test the Manhattan ring of this radius
+					continue;
 				const int3 candidate = townVisitablePos + int3(dx, dy, 0);
-				if(!map->isInTheMap(candidate))
-					continue;
-				const TerrainTile & tile = map->getTile(candidate);
-				if(tile.blocked() || !tile.isLand() || !tile.getTerrain()->isPassable())
-					continue;
-				if(tile.visitable())
-					continue; // skip tiles occupied by map objects (towns, etc.)
-				if(heroAtPos(candidate))
-					continue;
-				// Reject positions not connected back to the town.
-				if(!reachableFromTown[candidate.y * W + candidate.x])
+				if(!isSuitableCandidate(candidate, true))
 					continue;
 				extraHeroPos = candidate;
 				foundFree = true;
 			}
 		}
 	}
+
+	// Pass 2: relax the BFS reachability constraint and expand the search radius.
+	// On tight maps the BFS cannot cross through the town's blocking tiles, so tiles
+	// on the far side of the town are unreachable even though the hero can walk there
+	// once the game starts.
+	for(int radius = 1; radius <= 10 && !foundFree; ++radius)
+	{
+		for(int dx = -radius; dx <= radius && !foundFree; ++dx)
+		{
+			for(int dy = -radius; dy <= radius && !foundFree; ++dy)
+			{
+				if(std::abs(dx) + std::abs(dy) != radius)
+					continue;
+				const int3 candidate = townVisitablePos + int3(dx, dy, 0);
+				if(!isSuitableCandidate(candidate, false))
+					continue;
+				extraHeroPos = candidate;
+				foundFree = true;
+			}
+		}
+	}
+
 	if(!foundFree)
-		logGlobal->warn("initRoguelikeExtraHero: no reachable free tile found near town %s — using fallback at town gate", townVisitablePos.toString());
+		logGlobal->warn("initRoguelikeExtraHero: no free tile found near town %s — using fallback at town gate", townVisitablePos.toString());
 
 	// Use fixed hero from EXTRA_HERO_FIXED_CHOICE if chosen; otherwise pick random.
 	HeroTypeID extraHeroType;

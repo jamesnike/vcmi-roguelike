@@ -462,6 +462,9 @@ void AdventureMapInterface::onPlayerTurnStarted(PlayerColor playerID)
 	if (GAME->interface()->cb->getDate(Date::DAY) != 1)
 		widget->getInfoBar()->showDate();
 
+	if(rulesOverlay)
+		rulesOverlay->rebuild();
+
 	onHeroChanged(nullptr);
 	ENGINE->windows().totalRedraw();
 	mapAudio->onPlayerTurnStarted();

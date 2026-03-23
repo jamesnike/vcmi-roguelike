@@ -16,6 +16,10 @@
 #include "bonuses/Updaters.h"
 #include "../CStack.h"
 #include "../callback/IGameInfoCallback.h"
+#include "../campaign/CampaignState.h"
+#include "../CPlayerState.h"
+#include "../gameState/CGameState.h"
+#include "../StartInfo.h"
 #include "../entities/artifact/CArtifact.h"
 #include "../entities/building/TownFortifications.h"
 #include "../filesystem/Filesystem.h"
@@ -434,6 +438,123 @@ std::unique_ptr<BattleInfo> BattleInfo::setupBattle(IGameInfoCallback *cb, const
 		}
 		else
 			currentBattle->tacticDistance = 0;
+	}
+
+	if (cb->gameState().currentDailyEvent == EDailyEventType::SPEED_RANDOMIZED)
+	{
+		uint32_t daySeed = static_cast<uint32_t>(cb->gameState().day * 0x9E3779B9);
+		for (auto & stack : currentBattle->stacks)
+		{
+			uint32_t stackHash = daySeed ^ (stack->unitId() * 2654435761u);
+			int32_t randomSpeed = 2 + static_cast<int32_t>(stackHash % 14);
+			int32_t originalSpeed = stack->valOfBonuses(BonusType::STACKS_SPEED);
+			int32_t delta = randomSpeed - originalSpeed;
+			stack->addNewBonus(std::make_shared<Bonus>(BonusDuration::ONE_BATTLE, BonusType::STACKS_SPEED, BonusSource::OTHER, delta, BonusSourceID()));
+		}
+	}
+
+	// Roguelike stage rules: battle-start effects
+	const StartInfo * si = cb->getStartInfo();
+	if(si && si->campState && si->campState->isRoguelikeCampaign() && si->campState->currentScenario().has_value())
+	{
+		const auto & stageRules = si->campState->getStageRules(*si->campState->currentScenario());
+
+		const bool speedMinus2 = std::find(stageRules.begin(), stageRules.end(),
+			RoguelikeStageRuleType::CREATURES_SPEED_MINUS_2) != stageRules.end();
+		const bool smallStackPrayer = std::find(stageRules.begin(), stageRules.end(),
+			RoguelikeStageRuleType::SMALL_STACK_PRAYER) != stageRules.end();
+		const bool flyingLuck = std::find(stageRules.begin(), stageRules.end(),
+			RoguelikeStageRuleType::FLYING_LUCK_BONUS) != stageRules.end();
+
+		if(speedMinus2)
+		{
+			currentBattle->addNewBonus(std::make_shared<Bonus>(BonusDuration::ONE_BATTLE,
+				BonusType::STACKS_SPEED, BonusSource::CAMPAIGN_BONUS, -2, BonusSourceID()));
+		}
+
+		const bool extraRetaliation = std::find(stageRules.begin(), stageRules.end(),
+			RoguelikeStageRuleType::EXTRA_RETALIATION_ALL) != stageRules.end();
+		if(extraRetaliation)
+		{
+			currentBattle->addNewBonus(std::make_shared<Bonus>(BonusDuration::ONE_BATTLE,
+				BonusType::ADDITIONAL_RETALIATION, BonusSource::CAMPAIGN_BONUS, 1, BonusSourceID()));
+		}
+
+		const bool breathExtended = si->campState->hasPromotedStageRule(RoguelikeStageRuleType::AI_LUCK_INCREASED);
+		const bool atkCapBaseDefTo3 = si->campState->hasPromotedStageRule(RoguelikeStageRuleType::ATTACK_CAP_3);
+		const bool defCapBaseAtkTo3 = si->campState->hasPromotedStageRule(RoguelikeStageRuleType::DEFENSE_CAP_3);
+
+		auto isHumanStack = [&](const CStack * stack) -> bool {
+			auto owner = stack->unitOwner();
+			for(const auto & side : currentBattle->sides)
+				if(side.color == owner)
+					return cb->getPlayerState(owner) && cb->getPlayerState(owner)->isHuman();
+			return false;
+		};
+
+		if(smallStackPrayer || flyingLuck || breathExtended || atkCapBaseDefTo3 || defCapBaseAtkTo3)
+		{
+			for(auto & stack : currentBattle->stacks)
+			{
+				// SMALL_STACK_PRAYER: stacks with <=5 creatures get Prayer (+4 ATK/DEF/Speed)
+				if(smallStackPrayer && stack->getCount() <= 5)
+				{
+					auto addPrayer = [&](BonusType type, int val, BonusSubtypeID sub = {}) {
+						auto b = std::make_shared<Bonus>(BonusDuration::N_TURNS, type,
+							BonusSource::SPELL_EFFECT, val, BonusSourceID(SpellID(SpellID::PRAYER)), sub);
+						b->turnsRemain = 999;
+						stack->addNewBonus(b);
+					};
+					addPrayer(BonusType::PRIMARY_SKILL, 4, BonusSubtypeID(PrimarySkill::ATTACK));
+					addPrayer(BonusType::PRIMARY_SKILL, 4, BonusSubtypeID(PrimarySkill::DEFENSE));
+					addPrayer(BonusType::STACKS_SPEED, 4);
+				}
+
+				// FLYING_LUCK_BONUS: flying creatures get +3 Luck
+				if(flyingLuck && stack->hasBonusOfType(BonusType::FLYING))
+				{
+					stack->addNewBonus(std::make_shared<Bonus>(BonusDuration::ONE_BATTLE,
+						BonusType::LUCK, BonusSource::CAMPAIGN_BONUS, 3, BonusSourceID()));
+				}
+
+				// AI_LUCK_INCREASED (perm): breath attacks extended (range 2→3 via WIDE_BREATH)
+				if(breathExtended
+					&& stack->hasBonusOfType(BonusType::TWO_HEX_ATTACK_BREATH)
+					&& !stack->hasBonusOfType(BonusType::WIDE_BREATH))
+				{
+					stack->addNewBonus(std::make_shared<Bonus>(BonusDuration::ONE_BATTLE,
+						BonusType::WIDE_BREATH, BonusSource::CAMPAIGN_BONUS, 0, BonusSourceID()));
+				}
+
+				// ATTACK_CAP_3 (perm): human creature base defense set to 3
+				if(atkCapBaseDefTo3 && isHumanStack(stack.get()))
+				{
+					const auto * cre = stack->unitType();
+					if(cre)
+					{
+						int correction = 3 - cre->getBaseDefense();
+						if(correction != 0)
+							stack->addNewBonus(std::make_shared<Bonus>(BonusDuration::ONE_BATTLE,
+								BonusType::PRIMARY_SKILL, BonusSource::CAMPAIGN_BONUS, correction,
+								BonusSourceID(), BonusSubtypeID(PrimarySkill::DEFENSE)));
+					}
+				}
+
+				// DEFENSE_CAP_3 (perm): human creature base attack set to 3
+				if(defCapBaseAtkTo3 && isHumanStack(stack.get()))
+				{
+					const auto * cre = stack->unitType();
+					if(cre)
+					{
+						int correction = 3 - cre->getBaseAttack();
+						if(correction != 0)
+							stack->addNewBonus(std::make_shared<Bonus>(BonusDuration::ONE_BATTLE,
+								BonusType::PRIMARY_SKILL, BonusSource::CAMPAIGN_BONUS, correction,
+								BonusSourceID(), BonusSubtypeID(PrimarySkill::ATTACK)));
+					}
+				}
+			}
+		}
 	}
 
 	return currentBattle;

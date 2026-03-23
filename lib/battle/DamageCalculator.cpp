@@ -20,6 +20,11 @@
 #include "../spells/CSpellHandler.h"
 #include "../IGameSettings.h"
 #include "../GameLibrary.h"
+#include "../campaign/CampaignState.h"
+#include "../StartInfo.h"
+#include "../callback/IGameInfoCallback.h"
+#include "../mapObjects/CGHeroInstance.h"
+#include "BattleInfo.h"
 
 
 VCMI_LIB_NAMESPACE_BEGIN
@@ -132,7 +137,10 @@ DamageRange DamageCalculator::getBaseDamageStack() const
 
 int DamageCalculator::getActorAttackBase() const
 {
-	return info.attacker->getAttack(info.shooting);
+	return applyRoguelikeHeroStatCap(
+		info.attacker->getAttack(info.shooting),
+		info.attacker->unitSide(),
+		PrimarySkill::ATTACK);
 }
 
 int DamageCalculator::getActorAttackEffective() const
@@ -187,7 +195,10 @@ int DamageCalculator::getActorAttackSlayer() const
 
 int DamageCalculator::getTargetDefenseBase() const
 {
-	return info.defender->getDefense(info.shooting);
+	return applyRoguelikeHeroStatCap(
+		info.defender->getDefense(info.shooting),
+		info.defender->unitSide(),
+		PrimarySkill::DEFENSE);
 }
 
 int DamageCalculator::getTargetDefenseEffective() const
@@ -205,6 +216,46 @@ int DamageCalculator::getTargetDefenseIgnored() const
 		return -std::min(reduction,getTargetDefenseBase());
 	}
 	return 0;
+}
+
+int DamageCalculator::applyRoguelikeHeroStatCap(int totalStat, BattleSide side, PrimarySkill skill) const
+{
+	const auto * bi = dynamic_cast<const BattleInfo *>(&callback);
+	if(!bi || !bi->cb)
+		return totalStat;
+
+	const StartInfo * si = bi->cb->getStartInfo();
+	if(!si || !si->campState || !si->campState->isRoguelikeCampaign())
+		return totalStat;
+
+	int cap = -1;
+	auto scenario = si->campState->currentScenario();
+	if(!scenario)
+		return totalStat;
+
+	const auto & rules = si->campState->getStageRules(*scenario);
+	auto hasRule = [&](RoguelikeStageRuleType r) {
+		return std::find(rules.begin(), rules.end(), r) != rules.end();
+	};
+
+	if(skill == PrimarySkill::ATTACK && hasRule(RoguelikeStageRuleType::ATTACK_CAP_3))
+		cap = 3;
+	else if(skill == PrimarySkill::DEFENSE && hasRule(RoguelikeStageRuleType::DEFENSE_CAP_3))
+		cap = 3;
+
+	if(cap < 0)
+		return totalStat;
+
+	const auto * hero = callback.battleGetFightingHero(side);
+	if(!hero)
+		return totalStat;
+
+	// Use raw bonus system value to bypass getPrimSkillLevel() cap
+	int heroSkillRaw = hero->valOfBonuses(Selector::typeSubtype(BonusType::PRIMARY_SKILL, BonusSubtypeID(skill)));
+	if(heroSkillRaw <= cap)
+		return totalStat;
+
+	return totalStat - (heroSkillRaw - cap);
 }
 
 double DamageCalculator::getAttackSkillFactor() const
@@ -247,7 +298,16 @@ double DamageCalculator::getAttackOffenseArcheryFactor() const
 double DamageCalculator::getAttackLuckFactor() const
 {
 	if(info.luckyStrike)
+	{
+		const auto * bi = dynamic_cast<const BattleInfo *>(&callback);
+		const StartInfo * si = (bi && bi->cb) ? bi->cb->getStartInfo() : nullptr;
+		if(si && si->campState && si->campState->isRoguelikeCampaign()
+		   && si->campState->hasPromotedStageRule(RoguelikeStageRuleType::LUCK_PENALTY))
+		{
+			return 2.0;
+		}
 		return 1.0;
+	}
 	return 0.0;
 }
 

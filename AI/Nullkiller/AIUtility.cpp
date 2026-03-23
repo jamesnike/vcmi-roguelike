@@ -18,6 +18,7 @@
 #include "../../lib/entities/ResourceTypeHandler.h"
 #include "../../lib/mapObjects/MapObjects.h"
 #include "../../lib/mapObjects/CQuest.h"
+#include "../../lib/CPlayerState.h"
 #include "../../lib/mapping/TerrainTile.h"
 #include "../../lib/gameState/QuestInfo.h"
 #include "../../lib/IGameSettings.h"
@@ -652,8 +653,19 @@ bool shouldVisit(const Nullkiller * ai, const CGHeroInstance * h, const CGObject
 	switch(obj->ID)
 	{
 	case Obj::TOWN:
-	case Obj::HERO: //never visit our heroes at random
-		return relations == PlayerRelations::ENEMIES; //do not visit our towns at random
+	case Obj::HERO:
+	{
+		if (relations != PlayerRelations::ENEMIES)
+			return false;
+		int32_t ceaseFireDay = ai->cb->getAICeaseFireUntilDay();
+		if (ceaseFireDay > 0 && ai->cb->getDate(Date::DAY) <= ceaseFireDay)
+		{
+			const auto * ownerState = ai->cb->getPlayerState(obj->tempOwner);
+			if (ownerState && ownerState->isHuman())
+				return false;
+		}
+		return true;
+	}
 
 	case Obj::BORDER_GATE:
 	{
@@ -752,6 +764,17 @@ bool shouldVisit(const Nullkiller * ai, const CGHeroInstance * h, const CGObject
 	case Obj::BOAT:
 	case Obj::SIGN:
 		return false;
+	}
+
+	if ((obj->ID == Obj::MINE || obj->ID == Obj::ABANDONED_MINE) && obj->getOwner().isValidPlayer())
+	{
+		int32_t mineBan = ai->cb->getAIMineBanUntilDay();
+		if (mineBan > 0 && ai->cb->getDate(Date::DAY) <= mineBan)
+		{
+			const auto * ownerState = ai->cb->getPlayerState(obj->getOwner());
+			if (ownerState && ownerState->isHuman())
+				return false;
+		}
 	}
 
 	if(obj->wasVisited(h))

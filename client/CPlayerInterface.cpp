@@ -1101,6 +1101,10 @@ void CPlayerInterface::showBlockingDialog(const std::string &text, const std::ve
 			intComps.push_back(std::make_shared<CComponent>(component)); //will be deleted by close in window
 
 		showYesNoDialog(text, [this, askID](){ cb->selectionMade(1, askID); }, [this, askID](){ cb->selectionMade(0, askID); }, intComps);
+
+		auto topWindow = ENGINE->windows().topWindow<CInfoWindow>();
+		if (topWindow)
+			topWindow->ID = askID;
 	}
 	else if (selection)
 	{

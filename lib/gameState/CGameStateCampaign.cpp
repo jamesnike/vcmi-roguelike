@@ -19,7 +19,9 @@
 #include "../entities/building/CBuilding.h"
 #include "../entities/hero/CHeroClass.h"
 #include "../entities/hero/CHero.h"
+#include "../CSkillHandler.h"
 #include "../bonuses/BonusCustomTypes.h"
+#include "../bonuses/BonusParameters.h"
 #include "../bonuses/Limiters.h"
 #include "../mapping/CMapEditManager.h"
 #include "../mapObjects/CGCreature.h"
@@ -271,6 +273,22 @@ void CGameStateCampaign::placeCampaignHeroes(vstd::RNG & randomGenerator)
 
 	logGlobal->debug("\tPrepare crossover heroes");
 	trimCrossoverHeroesParameters(randomGenerator, campaignState->scenario(*campaignState->currentScenario()).travelOptions);
+
+	// Roguelike: the trim above strips all spells (whatHeroKeeps.spells is false).
+	// Re-add the hero's native starting spells from their type definition so that
+	// spell-specialist heroes (e.g. Loynis/Prayer) keep their signature spell.
+	if(campaignState->isRoguelikeCampaign())
+	{
+		for(auto & hero : campaignHeroReplacements)
+		{
+			const auto * heroType = hero.hero->getHeroType();
+			if(heroType)
+			{
+				for(const auto & spellId : heroType->spells)
+					hero.hero->addSpellToSpellbook(spellId);
+			}
+		}
+	}
 
 	// remove same heroes on the map which will be added through crossover heroes
 	// INFO: we will remove heroes because later it may be possible that the API doesn't allow having heroes
@@ -599,6 +617,74 @@ void CGameStateCampaign::giveCampaignBonusToHero(const CampaignBonus & bonus, CG
 			// Snapshot-based: the equivalent base bonus was already added at
 			// persistence time (setCurrentMapAsConquered). Nothing to do here.
 			break;
+		case CampaignBonusType::SPELL_SPECIALTY_ENHANCE:
+		{
+			const auto & v = bonus.getValue<CampaignBonusSpellSpecialty>();
+			auto currentScenario = *gameState->scenarioOps->campState->currentScenario();
+			if(v.specialtyKind == 0)
+			{
+				auto bb = std::make_shared<Bonus>(
+					BonusDuration::PERMANENT, BonusType::SPECIFIC_SPELL_DAMAGE,
+					BonusSource::CAMPAIGN_BONUS, 15,
+					BonusSourceID(currentScenario), BonusSubtypeID(v.spell));
+				hero->addNewBonus(bb);
+			}
+			else
+			{
+				auto bb = std::make_shared<Bonus>(
+					BonusDuration::PERMANENT, BonusType::SPECIAL_ADD_VALUE_ENCHANT,
+					BonusSource::CAMPAIGN_BONUS, 0,
+					BonusSourceID(currentScenario), BonusSubtypeID(v.spell));
+				bb->parameters = std::make_shared<BonusParameters>(v.addInfo);
+				hero->addNewBonus(bb);
+			}
+		logGlobal->info("SPELL_SPECIALTY_ENHANCE: hero=%s spell=%d kind=%d addInfo=%d",
+			hero->getNameTranslated(), v.spell.getNum(), v.specialtyKind, v.addInfo);
+			break;
+		}
+		case CampaignBonusType::SKILL_SPECIALTY_ENHANCE:
+		{
+			const auto & v = bonus.getValue<CampaignBonusSkillSpecialty>();
+			const auto & skillPtr = LIBRARY->skillh->objects[v.skill.getNum()];
+			if(!skillPtr->specialtyTargetBonuses.empty())
+			{
+				const auto & target = skillPtr->specialtyTargetBonuses[0];
+				auto currentScenario = *gameState->scenarioOps->campState->currentScenario();
+				auto bb = std::make_shared<Bonus>(
+					BonusDuration::PERMANENT, target->type,
+					BonusSource::CAMPAIGN_BONUS, v.enhanceValue,
+					BonusSourceID(currentScenario), target->subtype);
+				hero->addNewBonus(bb);
+			}
+			logGlobal->info("SKILL_SPECIALTY_ENHANCE: hero=%s skill=%d enhance=%d",
+				hero->getNameTranslated(), v.skill.getNum(), v.enhanceValue);
+			break;
+		}
+		case CampaignBonusType::BALLISTA_SPECIALTY_ENHANCE:
+		{
+			const auto & v = bonus.getValue<CampaignBonusBallistaSpecialty>();
+			auto currentScenario = *gameState->scenarioOps->campState->currentScenario();
+			auto limiter = std::make_shared<CCreatureTypeLimiter>(
+				*CreatureID(CreatureID::BALLISTA).toCreature(), false);
+
+			auto atkBonus = std::make_shared<Bonus>(
+				BonusDuration::PERMANENT, BonusType::PRIMARY_SKILL,
+				BonusSource::CAMPAIGN_BONUS, v.atkBonus,
+				BonusSourceID(currentScenario), BonusSubtypeID(PrimarySkill::ATTACK));
+			atkBonus->limiter = limiter;
+			hero->addNewBonus(atkBonus);
+
+			auto defBonus = std::make_shared<Bonus>(
+				BonusDuration::PERMANENT, BonusType::PRIMARY_SKILL,
+				BonusSource::CAMPAIGN_BONUS, v.defBonus,
+				BonusSourceID(currentScenario), BonusSubtypeID(PrimarySkill::DEFENSE));
+			defBonus->limiter = limiter;
+			hero->addNewBonus(defBonus);
+
+			logGlobal->info("BALLISTA_SPECIALTY_ENHANCE: hero=%s atk+%d def+%d",
+				hero->getNameTranslated(), v.atkBonus, v.defBonus);
+			break;
+		}
 		default:
 			break;
 	}
@@ -1244,68 +1330,55 @@ void CGameStateCampaign::initHeroes(IGameRandomizer & gameRandomizer)
 		}
 	}
 
-	// Roguelike: scale AI **starting** hero experience, army, and primary skills with stage.
-	// Only heroes already on the map at stage init receive this bonus; tavern-recruited
-	// AI heroes start at level 1 (no experience bonus — see HeroPoolProcessor).
-	// Stages 1-9 : +15% army per stage, +600 exp per stage (baseline growth).
-	// Stages 10+ : +25% army per stage, +1000 exp per stage (accelerated late-game).
-	// Primary skills: ATK/DEF gain +1 per stage, SP/KN gain +1 per 2 stages.
-	// The formula is continuous: stages 1-9 accumulate at the base rate, then stages
-	// 10+ add the accelerated rate on top of the stage-9 baseline.
+	// Roguelike: scale AI **starting** hero experience and army with stage.
+	// Primary skill growth comes entirely from leveling up (no flat bonuses).
+	// Differentiation by hero index within each AI player:
+	//   1st hero  : full experience
+	//   2nd-4th   : half experience
+	//   5th+      : no experience bonus
+	// All heroes get army scaling regardless of index.
+	// Exp uses a quadratic curve: stage * 1500 + stage^2 * 300
+	//   Stage  1 →   1,800 exp (~lv 2)
+	//   Stage  5 →  15,000 exp (~lv 7)
+	//   Stage 10 →  45,000 exp (~lv 10)
+	//   Stage 14 →  79,800 exp (~lv 12-13)
+	//   Stage 20 → 150,000 exp (~lv 16-17)
 	if(campaignState->isRoguelikeCampaign())
 	{
 		const int stageIndex = static_cast<int>(campaignState->conqueredScenarios().size());
 		if(stageIndex > 0)
 		{
-			const int lateStages = std::max(0, stageIndex - 9);
-			const int earlyStages = stageIndex - lateStages;
-			const int64_t aiExpBonus  = earlyStages * 600 + lateStages * 1000;
-			const double  armyMult    = 1.0 + earlyStages * 0.15 + lateStages * 0.25;
+			const int64_t aiExpBonus = static_cast<int64_t>(stageIndex) * 1500
+			                         + static_cast<int64_t>(stageIndex) * stageIndex * 300;
 
-			const int atkDefBonus = stageIndex;
-			const int spKnBonus  = (stageIndex + 1) / 2;
+			const int lateStages  = std::max(0, stageIndex - 9);
+			const int earlyStages = stageIndex - lateStages;
+			const double armyMult = 1.0 + earlyStages * 0.15 + lateStages * 0.25;
 
 			for(auto & [color, playerState] : gameState->players)
 			{
 				if(playerState.isHuman()) continue;
 				if(!color.isValidPlayer()) continue;
 
-				auto currentScenario = campaignState->currentScenario();
-				if(currentScenario.has_value())
-				{
-					auto addStatBonus = [&](BonusType type, int val, BonusSubtypeID subtype)
-					{
-						auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, type,
-							BonusSource::CAMPAIGN_BONUS, val, BonusSourceID(*currentScenario), subtype);
-						playerState.addNewBonus(b);
-					};
-					if(atkDefBonus > 0)
-					{
-						addStatBonus(BonusType::PRIMARY_SKILL, atkDefBonus, BonusSubtypeID(PrimarySkill::ATTACK));
-						addStatBonus(BonusType::PRIMARY_SKILL, atkDefBonus, BonusSubtypeID(PrimarySkill::DEFENSE));
-					}
-					if(spKnBonus > 0)
-					{
-						addStatBonus(BonusType::PRIMARY_SKILL, spKnBonus, BonusSubtypeID(PrimarySkill::SPELL_POWER));
-						addStatBonus(BonusType::PRIMARY_SKILL, spKnBonus, BonusSubtypeID(PrimarySkill::KNOWLEDGE));
-					}
-					logGlobal->info("ROGUELIKE AI stat scaling: player=%d stage=%d ATK/DEF+%d SP/KN+%d",
-						color.getNum(), stageIndex, atkDefBonus, spKnBonus);
-				}
-
 				int heroCount = 0;
 				for(auto * hero : playerState.getHeroes())
 				{
-				// Experience — only the first starting hero per AI faction gets the bonus
-				if(heroCount < 1)
+				auto * mutableHero = const_cast<CGHeroInstance *>(hero);
+
+				// Experience: 1st hero = full, 2nd-4th = half, 5th+ = none
+				if(heroCount < 4)
 				{
-					hero->exp += aiExpBonus;
-					logGlobal->info("ROGUELIKE AI exp scaling: hero=%s stage=%d +exp=%d totalExp=%d",
-						hero->getNameTranslated(), stageIndex, static_cast<int>(aiExpBonus), static_cast<int>(hero->exp));
+					const int64_t heroExp = (heroCount == 0) ? aiExpBonus : aiExpBonus / 2;
+					mutableHero->exp += heroExp;
+					logGlobal->info("ROGUELIKE AI exp scaling: hero=%s stage=%d heroIdx=%d +exp=%lld totalExp=%lld",
+						hero->getNameTranslated(), stageIndex, heroCount,
+						static_cast<long long>(heroExp), static_cast<long long>(mutableHero->exp));
+					mutableHero->levelUpAutomatically(gameRandomizer);
 				}
+
 				++heroCount;
 
-				// Army — scale every occupied slot (all heroes)
+				// Army — scale every occupied slot (all heroes regardless of index)
 				for(int slot = 0; slot < GameConstants::ARMY_SIZE; ++slot)
 				{
 					const SlotID sid(slot);
@@ -1314,7 +1387,7 @@ void CGameStateCampaign::initHeroes(IGameRandomizer & gameRandomizer)
 					const int scaled = std::max(1, static_cast<int>(std::round(cur * armyMult)));
 					if(scaled != cur)
 					{
-						hero->setStackCount(sid, scaled);
+						mutableHero->setStackCount(sid, scaled);
 						logGlobal->info("ROGUELIKE AI army scaling: hero=%s slot=%d %d->%d (x%.2f)",
 							hero->getNameTranslated(), slot, cur, scaled, armyMult);
 					}
@@ -1519,6 +1592,29 @@ void CGameStateCampaign::initHeroes(IGameRandomizer & gameRandomizer)
 		gameState->giveHeroArtifact(yog, ArtifactID::ANGELIC_ALLIANCE);
 	}
 
+	// Subtract refresh reroll exp cost from the strongest hero
+	if(campaignState->isRoguelikeCampaign() && campaignState->getRefreshCostExp() > 0)
+	{
+		const int64_t costExp = campaignState->getRefreshCostExp();
+		const HeroTypeID extraHeroType = gameState->roguelikeExtraHeroType;
+		CGHeroInstance * strongestHero = nullptr;
+		for(auto & h : heroes)
+		{
+			if(extraHeroType != HeroTypeID::NONE && h->getHeroTypeID() == extraHeroType)
+				continue;
+			if(!strongestHero || CGHeroInstance::compareCampaignValue(h, strongestHero))
+				strongestHero = h;
+		}
+		if(strongestHero)
+		{
+			strongestHero->exp = std::max(static_cast<TExpType>(0),
+				strongestHero->exp - static_cast<TExpType>(costExp));
+			logGlobal->info("Refresh cost: -%lld exp for hero %s, new exp=%lld",
+				static_cast<long long>(costExp), strongestHero->getNameTranslated(),
+				static_cast<long long>(strongestHero->exp));
+		}
+	}
+
 	transferMissingArtifacts(campaignState->scenario(*campaignState->currentScenario()).travelOptions);
 
 }
@@ -1583,32 +1679,13 @@ void CGameStateCampaign::initStartingResources()
 		}
 	}
 
-	// DOUBLE_STARTING_GOLD / DOUBLE_STARTING_RESOURCE: apply from current-stage only.
+	// DOUBLE_STARTING_RESOURCE: apply from current-stage only.
 	if(campaignState->isRoguelikeCampaign() && campaignState->currentScenario().has_value())
 	{
 		const auto currentStageBonuses = campaignState->getBonuses(*campaignState->currentScenario());
 		for(const auto & chosenBonus : currentStageBonuses)
 		{
-			if(chosenBonus.getType() == CampaignBonusType::DOUBLE_STARTING_GOLD)
-			{
-				int32_t totalGold = 0;
-				for(const auto & pb : campaignState->getPersistentBonuses())
-				{
-					if(pb.getType() != CampaignBonusType::RESOURCE) continue;
-					const auto & val = pb.getValue<CampaignBonusStartingResources>();
-					if(val.resource == GameResID(EGameResID::GOLD))
-						totalGold += val.amount;
-				}
-				if(totalGold > 0)
-				{
-					for(const auto * ps : getHumanPlayerInfo())
-					{
-						gameState->players.at(ps->color).resources[EGameResID::GOLD] += totalGold;
-						logGlobal->info("DOUBLE_STARTING_GOLD: +%d gold for player %s", totalGold, ps->color.toString());
-					}
-				}
-			}
-			else if(chosenBonus.getType() == CampaignBonusType::DOUBLE_STARTING_RESOURCE)
+			if(chosenBonus.getType() == CampaignBonusType::DOUBLE_STARTING_RESOURCE)
 			{
 				const auto & val = chosenBonus.getValue<CampaignBonusDoubleStartingResource>();
 				if(val.resource == GameResID(EGameResID::NONE)) continue;
@@ -1646,6 +1723,37 @@ void CGameStateCampaign::initStartingResources()
 			}
 		}
 	}
+
+	// Subtract refresh reroll costs from starting resources
+	if(campaignState->isRoguelikeCampaign())
+	{
+		const int32_t costGold = campaignState->getRefreshCostGold();
+		const int32_t costOre  = campaignState->getRefreshCostOre();
+		const int32_t costWood = campaignState->getRefreshCostWood();
+
+		if(costGold > 0 || costOre > 0 || costWood > 0)
+		{
+			for(const auto * ps : getHumanPlayerInfo())
+			{
+				auto & res = gameState->players.at(ps->color).resources;
+				if(costGold > 0)
+				{
+					res[EGameResID::GOLD] = std::max(0, res[EGameResID::GOLD] - costGold);
+					logGlobal->info("Refresh cost: -%d gold for player %s", costGold, ps->color.toString());
+				}
+				if(costOre > 0)
+				{
+					res[EGameResID::ORE] = std::max(0, res[EGameResID::ORE] - costOre);
+					logGlobal->info("Refresh cost: -%d ore for player %s", costOre, ps->color.toString());
+				}
+				if(costWood > 0)
+				{
+					res[EGameResID::WOOD] = std::max(0, res[EGameResID::WOOD] - costWood);
+					logGlobal->info("Refresh cost: -%d wood for player %s", costWood, ps->color.toString());
+				}
+			}
+		}
+	}
 }
 
 void CGameStateCampaign::recordRoguelikeFixedHeroArmy()
@@ -1660,28 +1768,41 @@ void CGameStateCampaign::recordRoguelikeFixedHeroArmy()
 	if(!humanPlayer.isValidPlayer())
 		return;
 
-	// Record the hero's ACTUAL current stacks (after initArmy randomization).
-	// This must be called BEFORE campaign bonuses (MONSTER, EXCLUDE_CREATURE, etc.)
-	// are applied, so the recorded army is purely the randomized native army.
+	// Build a deterministic army from the hero type definition using
+	// the average of min/max (same formula the display panel uses) so that
+	// the troops shown in the bonus-selection screen always match the
+	// troops the hero actually starts with.  All stacks are included
+	// (no random stack-presence roll).
 	for(const auto & hero : gameState->players.at(humanPlayer).getHeroes())
 	{
 		const HeroTypeID heroId = hero->getHeroTypeID();
 		if(campaignState->hasFixedHeroArmy(heroId))
 			continue; // already recorded — don't overwrite
 
+		const CHero * heroType = hero->getHeroType();
+		if(!heroType)
+			continue;
+
 		std::vector<std::pair<CreatureID, int32_t>> record;
-		for(const auto & [slot, stack] : hero->Slots())
+		for(const auto & stack : heroType->initialArmy)
 		{
-			if(!stack || stack->getCreatureID() == CreatureID::NONE)
+			if(stack.creature == CreatureID::NONE)
 				continue;
-			const CCreature * cr = stack->getCreatureID().toCreature();
+			const CCreature * cr = stack.creature.toCreature();
 			if(!cr || cr->warMachine != ArtifactID::NONE)
-				continue; // skip war machines
-			record.emplace_back(stack->getCreatureID(), stack->getCount());
+				continue;
+			int count = static_cast<int>((stack.minAmount + stack.maxAmount + 1) / 2);
+			record.emplace_back(stack.creature, count);
 		}
+
+		// Replace the randomized army with the deterministic one
+		hero->clearSlots();
+		for(int s = 0; s < static_cast<int>(record.size()); ++s)
+			hero->addToSlot(SlotID(s), record[s].first, record[s].second);
+
 		const int recordedCount = static_cast<int>(record.size());
 		campaignState->setFixedHeroArmy(heroId, std::move(record));
-		logGlobal->info("recordRoguelikeFixedHeroArmy: hero=%d recorded %d actual stacks",
+		logGlobal->info("recordRoguelikeFixedHeroArmy: hero=%d recorded %d deterministic stacks",
 			heroId.getNum(), recordedCount);
 	}
 }
@@ -1775,36 +1896,35 @@ void CGameStateCampaign::initTowns()
 			// Build the granted building plus any missing prerequisites recursively.
 			// This covers both the upgrade chain (e.g. Mages Guild 3 → 2 → 1) and
 			// general requirements (e.g. Fort requires Village Hall).
-			std::function<void(BuildingID)> buildWithPrereqs = [&](BuildingID bid)
+			// Exception: Free Architect rule — dwellings skip prerequisite buildings.
+			const bool freeArchitect = gameState->scenarioOps->campState
+				&& gameState->scenarioOps->campState->hasBuiltInRule(RoguelikeBuiltInRuleType::NO_DWELLING_PREREQUISITES)
+				&& newBuilding.isDwelling();
+
+			std::function<void(BuildingID, bool)> buildWithPrereqs = [&](BuildingID bid, bool isRoot)
 			{
 				if(bid == BuildingID::NONE)
-				{
-					logGlobal->info("    buildWithPrereqs: bid=NONE, skip");
 					return;
-				}
 				if(!town->getTown()->buildings.count(bid) || !town->getTown()->buildings.at(bid))
-				{
-					logGlobal->info("    buildWithPrereqs: bid=%d not in faction buildings, skip", bid.getNum());
 					return;
-				}
 				if(town->hasBuilt(bid))
+					return;
+				if(freeArchitect && !isRoot)
 				{
-					logGlobal->info("    buildWithPrereqs: bid=%d already built", bid.getNum());
+					logGlobal->info("    buildWithPrereqs: bid=%d skipped (Free Architect)", bid.getNum());
 					return;
 				}
 				const auto & bld = town->getTown()->buildings.at(bid);
-				// First satisfy the upgrade-from prerequisite
 				if(bld->upgrade != BuildingID::NONE)
-					buildWithPrereqs(bld->upgrade);
-				// Then satisfy all general requirements
+					buildWithPrereqs(bld->upgrade, false);
 				bld->requirements.test([&](BuildingID req) -> bool {
-					buildWithPrereqs(req);
+					buildWithPrereqs(req, false);
 					return true;
 				});
 				logGlobal->info("    buildWithPrereqs: BUILDING bid=%d", bid.getNum());
 				town->addBuilding(bid);
 			};
-			buildWithPrereqs(newBuilding);
+			buildWithPrereqs(newBuilding, true);
 			appliedToAnyTown = true;
 			break;
 		}
@@ -1885,7 +2005,6 @@ void CGameStateCampaign::initTowns()
 				}
 			}
 
-			FactionID lockedFaction = campaignState->getLockedFaction();
 			for(const auto & chosenBonus : currentStageBonuses)
 			{
 				if(chosenBonus.getType() != CampaignBonusType::DOUBLE_CREATURE_BUFF)
@@ -1893,10 +2012,7 @@ void CGameStateCampaign::initTowns()
 				const auto & bonusValue = chosenBonus.getValue<CampaignBonusDoubleCreatureBuff>();
 				if(bonusValue.tier == 0) continue;
 
-				auto limiter = std::make_shared<AllOfLimiter>();
-				limiter->add(std::make_shared<CreatureLevelLimiter>(bonusValue.tier, bonusValue.tier + 1));
-				if(lockedFaction.isValid())
-					limiter->add(std::make_shared<FactionLimiter>(lockedFaction));
+				auto limiter = std::make_shared<CreatureLevelLimiter>(bonusValue.tier, bonusValue.tier + 1);
 
 				for(const auto & pb : campaignState->getPersistentBonuses())
 				{
@@ -2238,6 +2354,9 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 	auto hasRule = [&](RoguelikeStageRuleType rule) {
 		return std::find(rules.begin(), rules.end(), rule) != rules.end();
 	};
+	auto hasPermRule = [&](RoguelikeStageRuleType rule) {
+		return campState->hasPromotedStageRule(rule);
+	};
 
 	logGlobal->info("Applying %d roguelike stage rules for stage %d", static_cast<int>(rules.size()), currentScenario->getNum());
 	for(const auto & rule : rules)
@@ -2252,39 +2371,9 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 	if(hasRule(RoguelikeStageRuleType::BAN_WATER_AIR_MAGIC))   { bannedSchools.insert(SpellSchool::WATER); bannedSchools.insert(SpellSchool::AIR); }
 	if(hasRule(RoguelikeStageRuleType::BAN_FIRE_AIR_MAGIC))    { bannedSchools.insert(SpellSchool::FIRE);  bannedSchools.insert(SpellSchool::AIR); }
 
-	auto isBannedSpell = [&](SpellID spell) -> bool {
-		const auto * s = spell.toSpell();
-		if(!s) return false;
-		for(const auto & school : bannedSchools)
-		{
-			if(s->hasSchool(school))
-				return true;
-		}
-		return false;
-	};
-
 	if(!bannedSchools.empty())
 	{
-		vstd::erase_if(gameState->map->allowedSpells, isBannedSpell);
-
-		for(auto & [color, playerState] : gameState->players)
-		{
-			for(auto * hero : playerState.getHeroes())
-			{
-				auto * mutableHero = const_cast<CGHeroInstance *>(hero);
-				std::vector<SpellID> toRemove;
-				for(const auto & spellId : mutableHero->getSpellsInSpellbook())
-				{
-					if(isBannedSpell(spellId))
-						toRemove.push_back(spellId);
-				}
-				for(const auto & spellId : toRemove)
-					mutableHero->removeSpellFromSpellbook(spellId);
-				if(!toRemove.empty())
-					logGlobal->info("  Removed %d banned spells from hero %s", static_cast<int>(toRemove.size()), hero->getNameTranslated());
-			}
-		}
-		logGlobal->info("  Spell school ban applied");
+		logGlobal->info("  Spell school cost x4 applied for %d banned schools", static_cast<int>(bannedSchools.size()));
 	}
 
 	// --- Apply per-player debuffs (ALL players) and AI-only buffs ---
@@ -2301,8 +2390,7 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 			addBonus(BonusType::MORALE, -2);
 		if(hasRule(RoguelikeStageRuleType::LUCK_PENALTY))
 			addBonus(BonusType::LUCK, -2);
-		if(hasRule(RoguelikeStageRuleType::CREATURES_SPEED_MINUS_2))
-			addBonus(BonusType::STACKS_SPEED, -2);
+		// CREATURES_SPEED_MINUS_2: applied in BattleInfo::setupBattle (affects all stacks)
 		if(hasRule(RoguelikeStageRuleType::SPELL_COST_TRIPLE))
 			addBonus(BonusType::MANA_PER_KNOWLEDGE_PERCENTAGE, -667);
 		if(hasRule(RoguelikeStageRuleType::SPELL_DAMAGE_QUARTERED))
@@ -2327,16 +2415,37 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 			playerState.addNewBonus(b);
 		}
 
+		// LOW_TIER_STATS_REDUCED: T1-T4 creature stats -30% (all players)
+		if(hasRule(RoguelikeStageRuleType::LOW_TIER_STATS_REDUCED))
+		{
+			auto tierLimiter = std::make_shared<CreatureLevelLimiter>(1, 5);
+
+			auto addTierNerf = [&](BonusType type, int val, BonusSubtypeID subtype = {}) {
+				auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, type,
+					BonusSource::CAMPAIGN_BONUS, val, BonusSourceID(*currentScenario), subtype);
+				b->valType = BonusValueType::PERCENT_TO_ALL;
+				b->addLimiter(tierLimiter);
+				playerState.addNewBonus(b);
+			};
+
+			addTierNerf(BonusType::PRIMARY_SKILL, -30, BonusSubtypeID(PrimarySkill::ATTACK));
+			addTierNerf(BonusType::PRIMARY_SKILL, -30, BonusSubtypeID(PrimarySkill::DEFENSE));
+			addTierNerf(BonusType::STACK_HEALTH, -30);
+			addTierNerf(BonusType::STACKS_SPEED, -30);
+			addTierNerf(BonusType::CREATURE_DAMAGE, -30, BonusCustomSubtype::creatureDamageMin);
+			addTierNerf(BonusType::CREATURE_DAMAGE, -30, BonusCustomSubtype::creatureDamageMax);
+		}
+
 		if(hasRule(RoguelikeStageRuleType::ATK_DEF_HALVED))
 		{
-			auto addHalf = [&](PrimarySkill skill) {
+			auto addNerf = [&](PrimarySkill skill) {
 				auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::PRIMARY_SKILL,
-					BonusSource::CAMPAIGN_BONUS, -50, BonusSourceID(*currentScenario), BonusSubtypeID(skill));
+					BonusSource::CAMPAIGN_BONUS, -30, BonusSourceID(*currentScenario), BonusSubtypeID(skill));
 				b->valType = BonusValueType::PERCENT_TO_ALL;
 				playerState.addNewBonus(b);
 			};
-			addHalf(PrimarySkill::ATTACK);
-			addHalf(PrimarySkill::DEFENSE);
+			addNerf(PrimarySkill::ATTACK);
+			addNerf(PrimarySkill::DEFENSE);
 		}
 		if(hasRule(RoguelikeStageRuleType::POWER_KNOWLEDGE_HALVED))
 		{
@@ -2350,34 +2459,10 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 			addHalf(PrimarySkill::KNOWLEDGE);
 		}
 
-		if(hasRule(RoguelikeStageRuleType::KNOWLEDGE_CAP_2))
-		{
-			auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::PRIMARY_SKILL,
-				BonusSource::CAMPAIGN_BONUS, 2, BonusSourceID(*currentScenario), BonusSubtypeID(PrimarySkill::KNOWLEDGE));
-			b->valType = BonusValueType::INDEPENDENT_MIN;
-			playerState.addNewBonus(b);
-		}
-		if(hasRule(RoguelikeStageRuleType::SPELL_POWER_CAP_2))
-		{
-			auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::PRIMARY_SKILL,
-				BonusSource::CAMPAIGN_BONUS, 2, BonusSourceID(*currentScenario), BonusSubtypeID(PrimarySkill::SPELL_POWER));
-			b->valType = BonusValueType::INDEPENDENT_MIN;
-			playerState.addNewBonus(b);
-		}
-		if(hasRule(RoguelikeStageRuleType::ATTACK_CAP_3))
-		{
-			auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::PRIMARY_SKILL,
-				BonusSource::CAMPAIGN_BONUS, 3, BonusSourceID(*currentScenario), BonusSubtypeID(PrimarySkill::ATTACK));
-			b->valType = BonusValueType::INDEPENDENT_MIN;
-			playerState.addNewBonus(b);
-		}
-		if(hasRule(RoguelikeStageRuleType::DEFENSE_CAP_3))
-		{
-			auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::PRIMARY_SKILL,
-				BonusSource::CAMPAIGN_BONUS, 3, BonusSourceID(*currentScenario), BonusSubtypeID(PrimarySkill::DEFENSE));
-			b->valType = BonusValueType::INDEPENDENT_MIN;
-			playerState.addNewBonus(b);
-		}
+		// Primary stat caps (KN/SP/ATK/DEF) are NOT applied via the bonus system
+		// because INDEPENDENT_MIN propagates to creature stacks.  Instead, caps
+		// are enforced in CGHeroInstance::getPrimSkillLevel (UI) and
+		// DamageCalculator (battle, ATK/DEF only).
 		if(hasRule(RoguelikeStageRuleType::MAX_SPELL_LEVEL_2))
 		{
 			auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::MAX_LEARNABLE_SPELL_LEVEL,
@@ -2397,6 +2482,8 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 				{
 					if(artSlot.locked)
 						continue;
+					if(slot == ArtifactPosition::MACH1 || slot == ArtifactPosition::MACH2 || slot == ArtifactPosition::MACH3)
+						continue;
 					const auto * art = artSlot.getArt();
 					if(art && art->getTypeId() != ArtifactID::SPELLBOOK)
 						slotsToRemove.push_back(slot);
@@ -2405,6 +2492,276 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 					mutableHero->removeArtifact(slot);
 				logGlobal->info("  Nullified %d artifacts on hero %s", static_cast<int>(slotsToRemove.size()), hero->getNameTranslated());
 			}
+		}
+
+		// --- Human-only positive effects (stage rule upsides) ---
+		if(playerState.isHuman())
+		{
+			auto addHumanBonus = [&](BonusType type, int val, BonusSubtypeID subtype = {}) {
+				auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, type,
+					BonusSource::CAMPAIGN_BONUS, val, BonusSourceID(*currentScenario), subtype);
+				playerState.addNewBonus(b);
+			};
+			auto addHumanPercentBonus = [&](BonusType type, int val, BonusSubtypeID subtype = {}) {
+				auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, type,
+					BonusSource::CAMPAIGN_BONUS, val, BonusSourceID(*currentScenario), subtype);
+				b->valType = BonusValueType::PERCENT_TO_ALL;
+				playerState.addNewBonus(b);
+			};
+
+			// Rules 1-6: +30% spell damage per promoted BAN rule for its boosted schools (stacks)
+			{
+				std::map<SpellSchool, int> schoolBoost;
+				auto addBoost = [&](RoguelikeStageRuleType rule, SpellSchool s1, SpellSchool s2)
+				{
+					if(hasPermRule(rule)) { schoolBoost[s1] += 30; schoolBoost[s2] += 30; }
+				};
+				addBoost(RoguelikeStageRuleType::BAN_EARTH_AIR_MAGIC,   SpellSchool::FIRE,  SpellSchool::WATER);
+				addBoost(RoguelikeStageRuleType::BAN_FIRE_WATER_MAGIC,  SpellSchool::EARTH, SpellSchool::AIR);
+				addBoost(RoguelikeStageRuleType::BAN_EARTH_WATER_MAGIC, SpellSchool::FIRE,  SpellSchool::AIR);
+				addBoost(RoguelikeStageRuleType::BAN_EARTH_FIRE_MAGIC,  SpellSchool::WATER, SpellSchool::AIR);
+				addBoost(RoguelikeStageRuleType::BAN_WATER_AIR_MAGIC,   SpellSchool::FIRE,  SpellSchool::EARTH);
+				addBoost(RoguelikeStageRuleType::BAN_FIRE_AIR_MAGIC,    SpellSchool::EARTH, SpellSchool::WATER);
+				for(auto & [school, bonus] : schoolBoost)
+				{
+					if(bonus > 0)
+						addHumanBonus(BonusType::SPELL_DAMAGE, bonus, BonusSubtypeID(school));
+				}
+			}
+
+			// Rule 9: MAX_SPELL_LEVEL_2 → spell duration +2 (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::MAX_SPELL_LEVEL_2))
+				addHumanBonus(BonusType::SPELL_DURATION, 2);
+
+			// Rule 10: MANA_REGEN_HALVED → Knowledge +3 (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::MANA_REGEN_HALVED))
+				addHumanBonus(BonusType::PRIMARY_SKILL, 3, BonusSubtypeID(PrimarySkill::KNOWLEDGE));
+
+			// Rule 14: CREATURES_SPEED_MINUS_2 → ranged damage +30% (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::CREATURES_SPEED_MINUS_2))
+				addHumanBonus(BonusType::PERCENTAGE_DAMAGE_BOOST, 30, BonusSubtypeID(BonusCustomSubtype::damageTypeRanged));
+
+			// Rule 19: WALL_DAMAGE_ASYMMETRY → garrison hero defense +30% (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::WALL_DAMAGE_ASYMMETRY))
+			{
+				for(auto * town : playerState.getTowns())
+				{
+					const auto * garHero = town->getGarrisonHero();
+					if(garHero)
+					{
+						auto * mutableHero = const_cast<CGHeroInstance *>(garHero);
+						auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::PRIMARY_SKILL,
+							BonusSource::CAMPAIGN_BONUS, 30, BonusSourceID(*currentScenario), BonusSubtypeID(PrimarySkill::DEFENSE));
+						b->valType = BonusValueType::PERCENT_TO_ALL;
+						mutableHero->addNewBonus(b);
+					}
+				}
+			}
+
+			// Rule 20: RANGED_DAMAGE_REDUCED → ranged creature speed +4 (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::RANGED_DAMAGE_REDUCED))
+			{
+				auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::STACKS_SPEED,
+					BonusSource::CAMPAIGN_BONUS, 4, BonusSourceID(*currentScenario));
+				b->addLimiter(std::make_shared<HasAnotherBonusLimiter>(BonusType::SHOOTER));
+				playerState.addNewBonus(b);
+			}
+
+			// Rule 21: MELEE_SPEED_BONUS → DOUBLE_CREATURE_BUFF cap +1 (handled in buildRoguelikeBonuses)
+
+			// Rule 22: GOLD_INCOME_HALVED → starting gold +60% (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::GOLD_INCOME_HALVED))
+			{
+				int64_t curGold = playerState.resources[EGameResID::GOLD];
+				playerState.resources[EGameResID::GOLD] = curGold * 160 / 100;
+			}
+
+			// Rule 30: KNOWLEDGE_CAP_2 → AI hero +3 ATK +3 DEF (perm only, applied in AI section below)
+			// Rule 31: SPELL_POWER_CAP_2 → AI 30% mana regen daily (handled in NewTurnProcessor)
+			// Rule 32: ATTACK_CAP_3 → human creature base DEF set to 3 (applied in battle setup)
+			// Rule 33: DEFENSE_CAP_3 → human creature base ATK set to 3 (applied in battle setup)
+
+			// Rule 35: SIGHT_RADIUS_REDUCED → movement +30% (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::SIGHT_RADIUS_REDUCED))
+				addHumanPercentBonus(BonusType::MOVEMENT, 30, BonusSubtypeID(BonusCustomSubtype::heroMovementLand));
+
+			// Rule 36: MOVEMENT_REDUCED → 25% terrain penalty discount (same as Basic Pathfinding; stacks additively with learned Pathfinding skill) (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::MOVEMENT_REDUCED))
+				addHumanBonus(BonusType::ROUGH_TERRAIN_DISCOUNT, 25);
+
+			// Rule 38: MOVEMENT_CAP_2500 → sight +3 (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::MOVEMENT_CAP_2500))
+				addHumanBonus(BonusType::SIGHT_RADIUS, 3);
+
+			// Rule 39: ATK_DEF_HALVED → SP & KN +30% (one-time on promote, applied per-hero below)
+			// Rule 40: POWER_KNOWLEDGE_HALVED → ATK & DEF +30% (one-time on promote, applied per-hero below)
+
+			// Rule 55: AI_FULL_MANA_REGEN → player creature speed +2 (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::AI_FULL_MANA_REGEN))
+				addHumanBonus(BonusType::STACKS_SPEED, 2);
+
+			// Rule 58: NEUTRAL_POWER_REDUCED → gain 5 upgraded tier-6 creatures (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::NEUTRAL_POWER_REDUCED))
+			{
+				const FactionID faction = campState->getLockedFaction();
+				if(faction.isValid())
+				{
+				CreatureID tier6Creature;
+				LIBRARY->creatures()->forEach([&](const Creature * cre, bool &)
+				{
+					auto * ccre = dynamic_cast<const CCreature *>(cre);
+					if(ccre && ccre->getFactionID() == faction && ccre->getLevel() == 6 && ccre->hasUpgrades())
+						tier6Creature = ccre->getId();
+				});
+				if(tier6Creature != CreatureID::NONE)
+				{
+					const auto * baseCre = dynamic_cast<const CCreature *>(tier6Creature.toCreature());
+					CreatureID upgradedId = tier6Creature;
+					if(baseCre && !baseCre->upgrades.empty())
+					{
+						upgradedId = *baseCre->upgrades.begin();
+					}
+						for(auto * hero : playerState.getHeroes())
+						{
+							auto * mutableHero = const_cast<CGHeroInstance *>(hero);
+							SlotID freeSlot = mutableHero->getFreeSlot();
+							if(freeSlot.validSlot())
+							{
+								mutableHero->addToSlot(freeSlot, upgradedId, 5, true);
+								logGlobal->info("  NEUTRAL_POWER_REDUCED: gave 5x creature %d to hero %s",
+									upgradedId.getNum(), mutableHero->getNameTranslated());
+							}
+							else
+							{
+								for(auto & [slot, stack] : mutableHero->stacks)
+								{
+									if(stack->getCreatureID() == upgradedId)
+									{
+										mutableHero->setStackCount(slot, stack->getCount() + 5);
+										logGlobal->info("  NEUTRAL_POWER_REDUCED: added 5 to existing stack of creature %d", upgradedId.getNum());
+										break;
+									}
+								}
+							}
+							break;
+						}
+					}
+				}
+			}
+
+			// Rule 63: EXTRA_RETALIATION_ALL → chosen tier gets BLOCKS_RETALIATION (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::EXTRA_RETALIATION_ALL)
+			   && campState->hasPromotedRuleTierChoice(RoguelikeStageRuleType::EXTRA_RETALIATION_ALL))
+			{
+				int tier = campState->getPromotedRuleTierChoice(RoguelikeStageRuleType::EXTRA_RETALIATION_ALL);
+				if(tier >= 1 && tier <= 7)
+				{
+					auto limiter = std::make_shared<CreatureLevelLimiter>(tier, tier + 1);
+					auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::BLOCKS_RETALIATION,
+						BonusSource::CAMPAIGN_BONUS, 0, BonusSourceID(*currentScenario));
+					b->addLimiter(limiter);
+					playerState.addNewBonus(b);
+					logGlobal->info("  EXTRA_RETALIATION_ALL: tier %d gets BLOCKS_RETALIATION for human", tier);
+				}
+			}
+
+			// Rule 64: ENCHANTER_ON_RECRUIT → chosen creature gets Aging on attack (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::ENCHANTER_ON_RECRUIT)
+			   && campState->hasPromotedRuleTierChoice(RoguelikeStageRuleType::ENCHANTER_ON_RECRUIT))
+			{
+				int creatureIdx = campState->getPromotedRuleTierChoice(RoguelikeStageRuleType::ENCHANTER_ON_RECRUIT);
+				CreatureID chosenCreature(creatureIdx);
+				if(chosenCreature != CreatureID::NONE)
+				{
+					auto limiter = std::make_shared<CCreatureTypeLimiter>(*chosenCreature.toCreature(), true);
+					auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::SPELL_AFTER_ATTACK,
+						BonusSource::CAMPAIGN_BONUS, 100, BonusSourceID(*currentScenario),
+						BonusSubtypeID(SpellID(75)));
+					b->addLimiter(limiter);
+					playerState.addNewBonus(b);
+					logGlobal->info("  ENCHANTER_ON_RECRUIT: creature %d gets Aging on attack for human", creatureIdx);
+				}
+			}
+
+			// Rule 65: AI_TIER4_SPEED_BUFFED → chosen tier gets +2 speed (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::AI_TIER4_SPEED_BUFFED)
+			   && campState->hasPromotedRuleTierChoice(RoguelikeStageRuleType::AI_TIER4_SPEED_BUFFED))
+			{
+				int tier = campState->getPromotedRuleTierChoice(RoguelikeStageRuleType::AI_TIER4_SPEED_BUFFED);
+				if(tier >= 1 && tier <= 7)
+				{
+					auto limiter = std::make_shared<CreatureLevelLimiter>(tier, tier + 1);
+					auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::STACKS_SPEED,
+						BonusSource::CAMPAIGN_BONUS, 2, BonusSourceID(*currentScenario));
+					b->addLimiter(limiter);
+					playerState.addNewBonus(b);
+					logGlobal->info("  AI_TIER4_SPEED_BUFFED: tier %d gets +2 speed for human", tier);
+				}
+			}
+
+			// Per-hero operations for human players
+			for(auto * hero : playerState.getHeroes())
+			{
+				auto * mutableHero = const_cast<CGHeroInstance *>(hero);
+
+				// Rule 7: SPELL_COST_TRIPLE → Knowledge set to 8 (perm, one-time base stat bump)
+				if(hasPermRule(RoguelikeStageRuleType::SPELL_COST_TRIPLE))
+				{
+					if(mutableHero->getPrimSkillLevel(PrimarySkill::KNOWLEDGE) < 8)
+						mutableHero->setPrimarySkill(PrimarySkill::KNOWLEDGE, 8, ChangeValueMode::ABSOLUTE);
+				}
+
+				// Rule 39: ATK_DEF_HALVED → SP & KN +30% (one-time on promote)
+				static const BonusSourceID atkDefHalvedSrc(CampaignScenarioID(253));
+				if(hasPermRule(RoguelikeStageRuleType::ATK_DEF_HALVED)
+					&& !mutableHero->hasBonusFrom(BonusSource::CAMPAIGN_BONUS, atkDefHalvedSrc))
+				{
+					for(auto skill : {PrimarySkill::SPELL_POWER, PrimarySkill::KNOWLEDGE})
+					{
+						auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::PRIMARY_SKILL,
+							BonusSource::CAMPAIGN_BONUS, 30, atkDefHalvedSrc, BonusSubtypeID(skill));
+						b->valType = BonusValueType::PERCENT_TO_ALL;
+						mutableHero->addNewBonus(b);
+					}
+				}
+
+				// Rule 40: POWER_KNOWLEDGE_HALVED → ATK & DEF +30% (one-time on promote)
+				static const BonusSourceID pwrKnHalvedSrc(CampaignScenarioID(254));
+				if(hasPermRule(RoguelikeStageRuleType::POWER_KNOWLEDGE_HALVED)
+					&& !mutableHero->hasBonusFrom(BonusSource::CAMPAIGN_BONUS, pwrKnHalvedSrc))
+				{
+					for(auto skill : {PrimarySkill::ATTACK, PrimarySkill::DEFENSE})
+					{
+						auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::PRIMARY_SKILL,
+							BonusSource::CAMPAIGN_BONUS, 30, pwrKnHalvedSrc, BonusSubtypeID(skill));
+						b->valType = BonusValueType::PERCENT_TO_ALL;
+						mutableHero->addNewBonus(b);
+					}
+				}
+
+				// Rule 8: SPELL_DAMAGE_QUARTERED → learn level 4-5 spells (perm only)
+				if(hasPermRule(RoguelikeStageRuleType::SPELL_DAMAGE_QUARTERED))
+				{
+					if(!mutableHero->hasSpellbook())
+						gameState->giveHeroArtifact(mutableHero, ArtifactID::SPELLBOOK);
+					for(const auto & spell : LIBRARY->spellh->objects)
+					{
+						if(spell && spell->getLevel() >= 4 && spell->getLevel() <= 5
+							&& !spell->isSpecial() && !spell->isCreatureAbility())
+							mutableHero->addSpellToSpellbook(spell->getId());
+					}
+				}
+			}
+		}
+
+		if(hasPermRule(RoguelikeStageRuleType::NULLIFY_ARTIFACTS) && color == PlayerColor::NEUTRAL)
+		{
+			auto bMelee = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::PERCENTAGE_DAMAGE_BOOST,
+				BonusSource::CAMPAIGN_BONUS, -30, BonusSourceID(*currentScenario), BonusSubtypeID(BonusCustomSubtype::damageTypeMelee));
+			playerState.addNewBonus(bMelee);
+			auto bRanged = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::PERCENTAGE_DAMAGE_BOOST,
+				BonusSource::CAMPAIGN_BONUS, -30, BonusSourceID(*currentScenario), BonusSubtypeID(BonusCustomSubtype::damageTypeRanged));
+			playerState.addNewBonus(bRanged);
 		}
 
 		// AI-only buffs
@@ -2416,8 +2773,15 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 				playerState.addNewBonus(b);
 			};
 
+			// Rule 30: KNOWLEDGE_CAP_2 → AI heroes +3 ATK +3 DEF (perm only)
+			if(hasPermRule(RoguelikeStageRuleType::KNOWLEDGE_CAP_2))
+			{
+				addAIBonus(BonusType::PRIMARY_SKILL, 3, BonusSubtypeID(PrimarySkill::ATTACK));
+				addAIBonus(BonusType::PRIMARY_SKILL, 3, BonusSubtypeID(PrimarySkill::DEFENSE));
+			}
+
 			if(hasRule(RoguelikeStageRuleType::AI_MOVEMENT_INCREASED))
-				addAIBonus(BonusType::MOVEMENT, 500, BonusSubtypeID(BonusCustomSubtype::heroMovementLand));
+				addAIBonus(BonusType::MOVEMENT, 300, BonusSubtypeID(BonusCustomSubtype::heroMovementLand));
 			if(hasRule(RoguelikeStageRuleType::AI_SPELL_POWER_INCREASED))
 				addAIBonus(BonusType::PRIMARY_SKILL, 10, BonusSubtypeID(PrimarySkill::SPELL_POWER));
 			if(hasRule(RoguelikeStageRuleType::AI_KNOWLEDGE_INCREASED))
@@ -2427,6 +2791,64 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 			if(hasRule(RoguelikeStageRuleType::AI_DEFENSE_INCREASED))
 				addAIBonus(BonusType::PRIMARY_SKILL, 8, BonusSubtypeID(PrimarySkill::DEFENSE));
 
+			if(hasPermRule(RoguelikeStageRuleType::AI_SPELL_POWER_INCREASED))
+			{
+				auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::STACKS_SPEED,
+					BonusSource::CAMPAIGN_BONUS, -2, BonusSourceID(*currentScenario));
+				playerState.addNewBonus(b);
+			}
+
+			// Rule 60: AI_TIER2_STATS_BUFFED → AI tier-2 creatures +50% ATK/DEF/HP/DMG
+			if(hasRule(RoguelikeStageRuleType::AI_TIER2_STATS_BUFFED))
+			{
+				auto limiter = std::make_shared<CreatureLevelLimiter>(2, 3);
+				auto addTierBuff = [&](BonusType type, int val, BonusSubtypeID sub = {}) {
+					auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, type,
+						BonusSource::CAMPAIGN_BONUS, val, BonusSourceID(*currentScenario), sub);
+					b->valType = BonusValueType::PERCENT_TO_ALL;
+					b->addLimiter(limiter);
+					playerState.addNewBonus(b);
+				};
+				addTierBuff(BonusType::PRIMARY_SKILL, 50, BonusSubtypeID(PrimarySkill::ATTACK));
+				addTierBuff(BonusType::PRIMARY_SKILL, 50, BonusSubtypeID(PrimarySkill::DEFENSE));
+				addTierBuff(BonusType::STACK_HEALTH, 50);
+				addTierBuff(BonusType::CREATURE_DAMAGE, 50, BonusSubtypeID(BonusCustomSubtype::creatureDamageBoth));
+				logGlobal->info("  AI_TIER2_STATS_BUFFED: AI tier-2 creatures +50%% stats");
+			}
+
+			// Rule 61: AI_TIER3_STATS_BUFFED → AI tier-3 creatures +30% ATK/DEF/HP/DMG
+			if(hasRule(RoguelikeStageRuleType::AI_TIER3_STATS_BUFFED))
+			{
+				auto limiter = std::make_shared<CreatureLevelLimiter>(3, 4);
+				auto addTierBuff = [&](BonusType type, int val, BonusSubtypeID sub = {}) {
+					auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, type,
+						BonusSource::CAMPAIGN_BONUS, val, BonusSourceID(*currentScenario), sub);
+					b->valType = BonusValueType::PERCENT_TO_ALL;
+					b->addLimiter(limiter);
+					playerState.addNewBonus(b);
+				};
+				addTierBuff(BonusType::PRIMARY_SKILL, 30, BonusSubtypeID(PrimarySkill::ATTACK));
+				addTierBuff(BonusType::PRIMARY_SKILL, 30, BonusSubtypeID(PrimarySkill::DEFENSE));
+				addTierBuff(BonusType::STACK_HEALTH, 30);
+				addTierBuff(BonusType::CREATURE_DAMAGE, 30, BonusSubtypeID(BonusCustomSubtype::creatureDamageBoth));
+				logGlobal->info("  AI_TIER3_STATS_BUFFED: AI tier-3 creatures +30%% stats");
+			}
+
+			// Rule 62: AI_LUCK_INCREASED → AI heroes +1 Luck
+			if(hasRule(RoguelikeStageRuleType::AI_LUCK_INCREASED))
+				addAIBonus(BonusType::LUCK, 1);
+
+			// Rule 65: AI_TIER4_SPEED_BUFFED → AI tier-4 creatures +2 speed
+			if(hasRule(RoguelikeStageRuleType::AI_TIER4_SPEED_BUFFED))
+			{
+				auto limiter = std::make_shared<CreatureLevelLimiter>(4, 5);
+				auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, BonusType::STACKS_SPEED,
+					BonusSource::CAMPAIGN_BONUS, 2, BonusSourceID(*currentScenario));
+				b->addLimiter(limiter);
+				playerState.addNewBonus(b);
+				logGlobal->info("  AI_TIER4_SPEED_BUFFED: AI tier-4 creatures +2 speed");
+			}
+
 			for(auto * hero : playerState.getHeroes())
 			{
 				auto * mutableHero = const_cast<CGHeroInstance *>(hero);
@@ -2435,12 +2857,20 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 					for(const auto & [slot, stack] : mutableHero->stacks)
 					{
 						int cur = stack->getCount();
+						logGlobal->info("  AI_DOUBLE_ARMY: hero %s slot %d creature %d: %d -> %d",
+							mutableHero->getNameTranslated(), slot.getNum(),
+							stack->getCreatureID().getNum(), cur, cur * 2);
 						mutableHero->setStackCount(slot, cur * 2);
 					}
 				}
 				if(hasRule(RoguelikeStageRuleType::AI_DOUBLE_EXPERIENCE))
 				{
-					mutableHero->exp *= 2;
+					mutableHero->exp = mutableHero->exp * 130 / 100;
+				}
+				// Rule 44: AI_EXTRA_GROWTH → AI starting hero exp halved (perm only)
+				if(hasPermRule(RoguelikeStageRuleType::AI_EXTRA_GROWTH))
+				{
+					mutableHero->exp = std::max(static_cast<TExpType>(0), mutableHero->exp / 2);
 				}
 				if(hasRule(RoguelikeStageRuleType::AI_EXTRA_ARTIFACT))
 				{
@@ -2475,6 +2905,109 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 	// AI_EXTRA_GROWTH, AI_INCOME_DOUBLED, AI_DOUBLE_RESOURCE are also handled in initDifficulty.
 	// AI_FULL_VISION is handled in initFogOfWar.
 
+	// --- Rule 23: BUILDING_COST_DOUBLED → remove up to 3 AI buildings (perm only) ---
+	if(hasPermRule(RoguelikeStageRuleType::BUILDING_COST_DOUBLED))
+	{
+		for(auto & [color, playerState] : gameState->players)
+		{
+			if(playerState.isHuman())
+				continue;
+			for(auto * town : playerState.getTowns())
+			{
+				std::vector<BuildingID> removable;
+				for(const auto & bid : town->getBuildings())
+				{
+					if(bid == BuildingID::VILLAGE_HALL || bid == BuildingID::TOWN_HALL
+					   || bid == BuildingID::FORT || bid == BuildingID::CITADEL || bid == BuildingID::CASTLE
+					   || bid == BuildingID::DEFAULT)
+						continue;
+					removable.push_back(bid);
+				}
+				int toRemove = std::min(3, static_cast<int>(removable.size()));
+				for(int i = 0; i < toRemove; ++i)
+				{
+					town->removeBuilding(removable[removable.size() - 1 - i]);
+				}
+				town->recreateBuildingsBonuses();
+				logGlobal->info("  BUILDING_COST_DOUBLED positive: removed %d buildings from AI town %s", toRemove, town->getNameTranslated());
+			}
+		}
+	}
+
+	// --- Rule 25: CREATURE_GROWTH_HALVED → in-town creature count +40% (perm only) ---
+	if(hasPermRule(RoguelikeStageRuleType::CREATURE_GROWTH_HALVED))
+	{
+		for(auto & [color, playerState] : gameState->players)
+		{
+			if(!playerState.isHuman())
+				continue;
+			for(auto * town : playerState.getTowns())
+			{
+				for(auto & [count, creatureTypes] : town->creatures)
+				{
+					count = static_cast<ui32>(count * 140 / 100);
+				}
+			}
+		}
+	}
+
+	// --- Rule 47: AI_DOUBLE_RESOURCE → mine guard creature counts halved (perm only) ---
+	if(hasPermRule(RoguelikeStageRuleType::AI_DOUBLE_RESOURCE))
+	{
+		int halved = 0;
+		for(auto & obj : gameState->map->objects)
+		{
+			if(!obj)
+				continue;
+			if(obj->ID != Obj::MINE)
+				continue;
+			auto * creature = dynamic_cast<CArmedInstance *>(obj.get());
+			if(!creature)
+				continue;
+			for(auto & [slot, stack] : creature->stacks)
+			{
+				int cur = stack->getCount();
+				creature->setStackCount(slot, std::max(1, cur / 2));
+			}
+			halved++;
+		}
+		logGlobal->info("  AI_DOUBLE_RESOURCE positive: halved guards at %d mines", halved);
+	}
+
+	// --- Rule 45: AI_FULL_VISION → give human player an AI ally (perm only) ---
+	if(hasPermRule(RoguelikeStageRuleType::AI_FULL_VISION))
+	{
+		int totalPlayers = 0;
+		PlayerColor humanColor = PlayerColor::NEUTRAL;
+		TeamID humanTeam = TeamID::NO_TEAM;
+		for(auto & [color, playerState] : gameState->players)
+		{
+			totalPlayers++;
+			if(playerState.isHuman())
+			{
+				humanColor = color;
+				humanTeam = playerState.team;
+			}
+		}
+		if(totalPlayers > 2 && humanTeam != TeamID::NO_TEAM)
+		{
+			for(auto & [color, playerState] : gameState->players)
+			{
+				if(!playerState.isHuman() && playerState.team != humanTeam)
+				{
+					TeamID oldTeam = playerState.team;
+					playerState.team = humanTeam;
+					if(gameState->teams.count(oldTeam))
+						gameState->teams[oldTeam].players.erase(color);
+					gameState->teams[humanTeam].players.insert(color);
+					logGlobal->info("  AI_FULL_VISION positive: AI player %d moved from team %d to team %d (allied with human)",
+						color.getNum(), oldTeam.getNum(), humanTeam.getNum());
+					break;
+				}
+			}
+		}
+	}
+
 	// --- RANDOM_TIER_STATS_HALVED: halve all stats of a random creature tier (all players) ---
 	if(hasRule(RoguelikeStageRuleType::RANDOM_TIER_STATS_HALVED))
 	{
@@ -2500,6 +3033,34 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 			addTierNerf(BonusType::STACKS_SPEED, -50);
 			addTierNerf(BonusType::CREATURE_DAMAGE, -50, BonusCustomSubtype::creatureDamageMin);
 			addTierNerf(BonusType::CREATURE_DAMAGE, -50, BonusCustomSubtype::creatureDamageMax);
+		}
+	}
+
+	// --- Rule 27: MOST_BUFFED_TIER_GROWTH_HALVED → most buffed tier stats +30% (perm only) ---
+	if(hasPermRule(RoguelikeStageRuleType::MOST_BUFFED_TIER_GROWTH_HALVED))
+	{
+		const int buffedTier = campState->getMostBuffedGrowthTier(*currentScenario);
+		logGlobal->info("  MOST_BUFFED_TIER_GROWTH_HALVED positive: +30%% stats for tier %d (human only)", buffedTier);
+
+		auto tierLimiter = std::make_shared<CreatureLevelLimiter>(
+			static_cast<uint32_t>(buffedTier), static_cast<uint32_t>(buffedTier + 1));
+
+		for(auto & [color, playerState] : gameState->players)
+		{
+			if(!playerState.isHuman())
+				continue;
+			auto addTierBuff = [&](BonusType type, int val, BonusSubtypeID subtype = {}) {
+				auto b = std::make_shared<Bonus>(BonusDuration::PERMANENT, type,
+					BonusSource::CAMPAIGN_BONUS, val, BonusSourceID(*currentScenario), subtype);
+				b->valType = BonusValueType::PERCENT_TO_ALL;
+				b->addLimiter(tierLimiter);
+				playerState.addNewBonus(b);
+			};
+			addTierBuff(BonusType::PRIMARY_SKILL, 30, BonusSubtypeID(PrimarySkill::ATTACK));
+			addTierBuff(BonusType::PRIMARY_SKILL, 30, BonusSubtypeID(PrimarySkill::DEFENSE));
+			addTierBuff(BonusType::STACK_HEALTH, 30);
+			addTierBuff(BonusType::CREATURE_DAMAGE, 30, BonusCustomSubtype::creatureDamageMin);
+			addTierBuff(BonusType::CREATURE_DAMAGE, 30, BonusCustomSubtype::creatureDamageMax);
 		}
 	}
 
@@ -2539,7 +3100,7 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 
 	// --- MOVEMENT_CAP_2500: enforced in NewTurnProcessor::updateHeroesMovementPoints() ---
 	if(hasRule(RoguelikeStageRuleType::MOVEMENT_CAP_2500))
-		logGlobal->info("  MOVEMENT_CAP_2500: active — all hero movement will be capped at 2500/day");
+		logGlobal->info("  MOVEMENT_CAP_2500: active — all hero movement will be capped at 3000/day");
 
 	// --- AI_CREATURES_SPEED_PLUS_2: all AI creatures get +2 speed ---
 	if(hasRule(RoguelikeStageRuleType::AI_CREATURES_SPEED_PLUS_2))
@@ -2570,27 +3131,27 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 			for(auto & [slot, stack] : creature->stacks)
 			{
 				const CCreature * cre = stack->getCreatureID().toCreature();
-				if(!cre)
-					continue;
-
+				if(!cre) continue;
 				FactionID faction = cre->getFactionID();
-				int level = cre->getLevel(); // 1-indexed
-				if(level <= 0 || level >= 7 || faction == FactionID::NEUTRAL || faction == FactionID::DEFAULT)
-					continue;
-
 				const auto * factionObj = (*LIBRARY->townh)[faction];
-				if(!factionObj || !factionObj->town)
-					continue;
-
+				if(!factionObj || !factionObj->town) continue;
 				const auto & townCreatures = factionObj->town->creatures;
-				int nextLevelIdx = level; // 0-indexed for next tier (level is 1-indexed, so next tier index = level)
-				if(nextLevelIdx >= static_cast<int>(townCreatures.size()) || townCreatures[nextLevelIdx].empty())
-					continue;
-
-				CreatureID nextTierCreature = townCreatures[nextLevelIdx][0];
-				stack->setType(nextTierCreature);
-				upgraded++;
+				for(int lvl = 0; lvl < static_cast<int>(townCreatures.size()); ++lvl)
+				{
+					if(vstd::contains(townCreatures[lvl], cre->getId()))
+					{
+						int nextLvl = lvl + 1;
+						if(nextLvl < static_cast<int>(townCreatures.size()) && !townCreatures[nextLvl].empty())
+						{
+							stack->setType(townCreatures[nextLvl][0]);
+							upgraded++;
+						}
+						break;
+					}
+				}
 			}
+			if(!creature->stacks.empty())
+				creature->subID = MapObjectSubID(creature->stacks.begin()->second->getCreatureID().getNum());
 		}
 		logGlobal->info("  NEUTRAL_CREATURE_TIER_UPGRADE: upgraded %d neutral creature stacks by one tier", upgraded);
 	}
@@ -2607,7 +3168,7 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 		}
 	}
 
-	// --- NEUTRAL_CREATURES_EMPOWERED: triple neutral creature counts and upgrade tier ---
+	// --- NEUTRAL_CREATURES_EMPOWERED: double neutral creature counts and upgrade tier ---
 	if(hasRule(RoguelikeStageRuleType::NEUTRAL_CREATURES_EMPOWERED))
 	{
 		int modified = 0;
@@ -2622,31 +3183,32 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 			for(auto & [slot, stack] : creature->stacks)
 			{
 				int cur = stack->getCount();
-				creature->setStackCount(slot, cur * 3);
+				creature->setStackCount(slot, cur * 2);
 
 				const CCreature * cre = stack->getCreatureID().toCreature();
-				if(!cre)
-					continue;
-
+				if(!cre) continue;
 				FactionID faction = cre->getFactionID();
-				int level = cre->getLevel();
-				if(level <= 0 || level >= 7 || faction == FactionID::NEUTRAL || faction == FactionID::DEFAULT)
-					continue;
-
 				const auto * factionObj = (*LIBRARY->townh)[faction];
-				if(!factionObj || !factionObj->town)
-					continue;
-
+				if(!factionObj || !factionObj->town) continue;
 				const auto & townCreatures = factionObj->town->creatures;
-				int nextLevelIdx = level;
-				if(nextLevelIdx >= static_cast<int>(townCreatures.size()) || townCreatures[nextLevelIdx].empty())
-					continue;
-
-				stack->setType(townCreatures[nextLevelIdx][0]);
-				modified++;
+				for(int lvl = 0; lvl < static_cast<int>(townCreatures.size()); ++lvl)
+				{
+					if(vstd::contains(townCreatures[lvl], cre->getId()))
+					{
+						int nextLvl = lvl + 1;
+						if(nextLvl < static_cast<int>(townCreatures.size()) && !townCreatures[nextLvl].empty())
+						{
+							stack->setType(townCreatures[nextLvl][0]);
+							modified++;
+						}
+						break;
+					}
+				}
 			}
+			if(!creature->stacks.empty())
+				creature->subID = MapObjectSubID(creature->stacks.begin()->second->getCreatureID().getNum());
 		}
-		logGlobal->info("  NEUTRAL_CREATURES_EMPOWERED: tripled counts and upgraded %d stacks by one tier", modified);
+		logGlobal->info("  NEUTRAL_CREATURES_EMPOWERED: doubled counts and upgraded %d stacks by one tier", modified);
 	}
 
 	// --- GOLD_ZERO_CITYHALL_NO_CAPITOL: 0 gold, City Hall pre-built, Capitol banned (all players) ---
@@ -2661,11 +3223,8 @@ void CGameStateCampaign::applyRoguelikeStageRules()
 				town->addBuilding(BuildingID::VILLAGE_HALL);
 				town->addBuilding(BuildingID::TOWN_HALL);
 				town->addBuilding(BuildingID::CITY_HALL);
-				town->addBuilding(BuildingID::EXTRA_TOWN_HALL);
-				town->addBuilding(BuildingID::EXTRA_CITY_HALL);
-				town->forbiddenBuildings.insert(BuildingID::CAPITOL);
 				town->recreateBuildingsBonuses();
-				logGlobal->info("  GOLD_ZERO_CITYHALL_NO_CAPITOL: City Hall built, Capitol banned in %s", town->getNameTranslated());
+				logGlobal->info("  GOLD_ZERO_CITYHALL_NO_CAPITOL: City Hall built in %s", town->getNameTranslated());
 			}
 			logGlobal->info("  GOLD_ZERO_CITYHALL_NO_CAPITOL: gold set to 0 for player %d", color.getNum());
 		}
@@ -2775,6 +3334,12 @@ void CGameStateCampaign::applyRoguelikeBuiltInRule()
 			for(const auto & sid : toRemove)
 				hero->removeSpellFromSpellbook(sid);
 		});
+
+		for(auto & town : gameState->map->getObjects<CGTownInstance>())
+		{
+			for(auto & levelSpells : town->spells)
+				vstd::erase_if(levelSpells, isBanned);
+		}
 	};
 
 	switch(rule)
@@ -2796,8 +3361,10 @@ void CGameStateCampaign::applyRoguelikeBuiltInRule()
 				if(!hero->hasSpellbook())
 					gameState->giveHeroArtifact(hero, ArtifactID::SPELLBOOK);
 				hero->addSpellToSpellbook(SpellID(8)); // Dimension Door
+				if(hero->getSecSkillLevel(SecondarySkill(SecondarySkill::MYSTICISM)) == 0)
+					hero->setSecSkillLevel(SecondarySkill(SecondarySkill::MYSTICISM), 1, ChangeValueMode::ABSOLUTE);
 			});
-			logGlobal->info("  THIRD_MOVEMENT_DIMENSION_DOOR: movement -67%%, all heroes get Dimension Door");
+			logGlobal->info("  THIRD_MOVEMENT_DIMENSION_DOOR: movement -67%%, all heroes get Dimension Door + Basic Mysticism");
 			break;
 		}
 
@@ -2833,9 +3400,16 @@ void CGameStateCampaign::applyRoguelikeBuiltInRule()
 
 		case RoguelikeBuiltInRuleType::ATK_DEF_DOUBLED_SP_KN_HALVED:
 		{
-			// ATK/DEF: double only accumulated campaign primary skill bonuses
+			// ATK/DEF: double all accumulated campaign primary skill bonuses
+			// (persistent from previous stages + current stage selections)
 			int accATK = 0, accDEF = 0;
-			for(const auto & pb : campState->getPersistentBonuses())
+			auto allBonuses = campState->getPersistentBonuses();
+			if(currentScenario.has_value())
+			{
+				auto scenarioBonuses = campState->getBonuses(*currentScenario);
+				allBonuses.insert(allBonuses.end(), scenarioBonuses.begin(), scenarioBonuses.end());
+			}
+			for(const auto & pb : allBonuses)
 			{
 				if(pb.getType() == CampaignBonusType::PRIMARY_SKILL)
 				{
@@ -2941,7 +3515,7 @@ void CGameStateCampaign::applyRoguelikeBuiltInRule()
 					hero->setSecSkillLevel(SecondarySkill(SecondarySkill::EARTH_MAGIC), 2, ChangeValueMode::ABSOLUTE);
 				gameState->giveHeroArtifact(hero, tomeId);
 			});
-			logGlobal->info("  AIR_EARTH_MAGIC_DOUBLE_DAMAGE: Adv Air+Earth, Tome %d, own troops take double damage (runtime)",
+			logGlobal->info("  AIR_EARTH_MAGIC_DOUBLE_DAMAGE: Adv Air+Earth, Tome %d, own troops take 50%% more damage (runtime)",
 				tomeId.getNum());
 			break;
 		}
@@ -3093,9 +3667,10 @@ void CGameStateCampaign::applyRoguelikeBuiltInRule()
 				{
 					if(!obj) continue;
 					auto * mine = dynamic_cast<CGMine *>(obj.get());
-					if(!mine || mine->tempOwner == color) continue;
-					int dist = townPos.dist2d(mine->visitablePos());
-					if(dist <= 15)
+				if(!mine || mine->tempOwner == color) continue;
+				if(mine->visitablePos().z != townPos.z) continue;
+				int dist = townPos.dist2d(mine->visitablePos());
+				if(dist <= 15)
 					{
 						PlayerColor oldOwner = mine->tempOwner;
 						if(oldOwner.isValidPlayer() && gameState->players.count(oldOwner))
@@ -3162,9 +3737,8 @@ void CGameStateCampaign::applyRoguelikeBuiltInRule()
 			};
 			addCB(BonusType::MORALE, 1);
 			addCB(BonusType::LUCK, 1);
-			addCB(BonusType::STACK_HEALTH, 100, {}, BonusValueType::PERCENT_TO_ALL);
 			}
-			logGlobal->info("  NEUTRAL_BLESSED_DOUBLE_HP: neutrals buffed with prayer+doubleHP+tier+1");
+			logGlobal->info("  NEUTRAL_BLESSED_DOUBLE_HP: neutrals buffed with prayer+tier+1");
 			break;
 		}
 
@@ -3174,7 +3748,7 @@ void CGameStateCampaign::applyRoguelikeBuiltInRule()
 			CRandomGenerator orbRng(currentScenario->getNum() * 8888);
 			const ArtifactID orbId(SPELL_ORBS[orbRng.nextInt(0, 3)]);
 			forEachHuman([&](PlayerColor, PlayerState & ps) {
-				addHumanBonus(ps, BonusType::SPELL_DAMAGE, 100,
+				addHumanBonus(ps, BonusType::SPELL_DAMAGE, 80,
 					BonusSubtypeID(SpellSchool::ANY));
 				addHumanBonus(ps, BonusType::PERCENTAGE_DAMAGE_BOOST, -50,
 					BonusSubtypeID(BonusCustomSubtype::damageTypeMelee));
@@ -3184,7 +3758,7 @@ void CGameStateCampaign::applyRoguelikeBuiltInRule()
 			forEachHumanHero([&](CGHeroInstance * hero) {
 				gameState->giveHeroArtifact(hero, orbId);
 			});
-			logGlobal->info("  DOUBLE_SPELL_HALF_CREATURE_DMG: spell +100%%, creature -50%%, orb %d", orbId.getNum());
+			logGlobal->info("  DOUBLE_SPELL_HALF_CREATURE_DMG: spell +80%%, creature -50%%, orb %d", orbId.getNum());
 			break;
 		}
 
@@ -3298,11 +3872,99 @@ void CGameStateCampaign::applyRoguelikeBuiltInRule()
 
 		case RoguelikeBuiltInRuleType::AZURE_DRAGON_ONLY:
 		{
+			int dragonCount = 1;
+			// Persistent MONSTER bonuses already include baked-in DOUBLE_CREATURE_STACK effects.
+			for(const auto & pb : campState->getPersistentBonuses())
+			{
+				if(pb.getType() == CampaignBonusType::MONSTER)
+				{
+					const auto & m = pb.getValue<CampaignBonusCreatures>();
+					if(m.creature == CreatureID::AZURE_DRAGON)
+						dragonCount += m.amount;
+				}
+			}
+			// Current-stage DOUBLE_CREATURE_STACK hasn't been baked yet — apply it now.
+			if(currentScenario.has_value())
+			{
+				for(const auto & sb : campState->getBonuses(*currentScenario))
+				{
+					if(sb.getType() == CampaignBonusType::MONSTER)
+					{
+						const auto & m = sb.getValue<CampaignBonusCreatures>();
+						if(m.creature == CreatureID::AZURE_DRAGON)
+							dragonCount += m.amount;
+					}
+					if(sb.getType() == CampaignBonusType::DOUBLE_CREATURE_STACK)
+					{
+						const auto & dbl = sb.getValue<CampaignBonusDoubleCreatureStack>();
+						if(dbl.creature == CreatureID::AZURE_DRAGON)
+							dragonCount *= 2;
+					}
+				}
+			}
+			const HeroTypeID extraHeroType = gameState->roguelikeExtraHeroType;
 			forEachHumanHero([&](CGHeroInstance * hero) {
+				if(extraHeroType != HeroTypeID::NONE && hero->getHeroTypeID() == extraHeroType)
+				{
+					logGlobal->info("  AZURE_DRAGON_ONLY: skipping extra hero %s", hero->getNameTranslated());
+					return;
+				}
 				hero->clearSlots();
-				hero->addToSlot(SlotID(0), CreatureID::AZURE_DRAGON, 1);
+				hero->addToSlot(SlotID(0), CreatureID::AZURE_DRAGON, dragonCount);
+				logGlobal->info("  AZURE_DRAGON_ONLY: main hero %s gets %d Azure Dragon(s)",
+					hero->getNameTranslated(), dragonCount);
 			});
-			logGlobal->info("  AZURE_DRAGON_ONLY: heroes get 1 Azure Dragon, no recruitment");
+			break;
+		}
+
+		case RoguelikeBuiltInRuleType::NO_DWELLING_PREREQUISITES:
+		{
+			// Prerequisite bypass is handled in canBuildStructure() and buildBonus().
+			logGlobal->info("  NO_DWELLING_PREREQUISITES: dwelling prereqs bypassed");
+			break;
+		}
+
+		case RoguelikeBuiltInRuleType::STARTING_TIER7_DWELLING:
+		{
+			constexpr int T7_LEVEL = 6;
+			for(auto & [color, ps] : gameState->players)
+			{
+				if(!ps.isHuman()) continue;
+				for(auto * town : ps.getTowns())
+				{
+					BuildingID t7Dwell(BuildingIDBase::DWELL_LVL_7);
+					if(town->getTown()->buildings.count(t7Dwell) && !town->hasBuilt(t7Dwell))
+					{
+						town->addBuilding(t7Dwell);
+
+						if(T7_LEVEL < static_cast<int>(town->creatures.size())
+						   && T7_LEVEL < static_cast<int>(town->getTown()->creatures.size())
+						   && town->creatures[T7_LEVEL].second.empty())
+						{
+							BuildingID bid = BuildingID(BuildingID::getDwellingFromLevel(T7_LEVEL, 0));
+							int upgradeNum = 0;
+							for(; town->getTown()->buildings.count(bid); upgradeNum++, BuildingID::advanceDwelling(bid))
+							{
+								if(town->hasBuilt(bid) && static_cast<int>(town->getTown()->creatures.at(T7_LEVEL).size()) > upgradeNum)
+									town->creatures[T7_LEVEL].second.push_back(town->getTown()->creatures[T7_LEVEL][upgradeNum]);
+							}
+						}
+
+						town->recreateBuildingsBonuses();
+						logGlobal->info("  STARTING_TIER7_DWELLING: pre-built T7 dwelling in %s, creatures available: %d",
+							town->getNameTranslated(), static_cast<int>(town->creatures[T7_LEVEL].second.size()));
+					}
+				}
+			}
+			break;
+		}
+
+		case RoguelikeBuiltInRuleType::HERO_EXP_BONUS_30:
+		{
+			forEachHuman([&](PlayerColor, PlayerState & ps) {
+				addHumanBonus(ps, BonusType::HERO_EXPERIENCE_GAIN_PERCENT, 30);
+			});
+			logGlobal->info("  HERO_EXP_BONUS_30: all human heroes gain +30%% experience");
 			break;
 		}
 

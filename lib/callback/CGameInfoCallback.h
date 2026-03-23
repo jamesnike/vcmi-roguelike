@@ -10,9 +10,11 @@
 #pragma once
 
 #include "MapInfoCallback.h"
+#include "../constants/Enumerations.h"
 
 VCMI_LIB_NAMESPACE_BEGIN
 
+enum class RoguelikeStageRuleType : uint8_t;
 struct SThievesGuildInfo;
 class Player;
 
@@ -29,6 +31,13 @@ public:
 	int getDate(Date mode=Date::DAY)const override; //mode=0 - total days in game, mode=1 - day of week, mode=2 - current week, mode=3 - current month
 	const StartInfo * getStartInfo() const override;
 	const StartInfo * getInitialStartInfo() const;
+	EDailyEventType getCurrentDailyEvent() const;
+	int32_t getDailyEventParam() const;
+	int32_t getAICeaseFireUntilDay() const;
+	int32_t getAIPortalBanUntilDay() const;
+	int32_t getAIMineBanUntilDay() const;
+	bool hasRoguelikeStageRule(RoguelikeStageRuleType rule) const;
+	bool hasRoguelikePermStageRule(RoguelikeStageRuleType rule) const;
 
 	//player
 

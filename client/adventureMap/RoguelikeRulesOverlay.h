@@ -14,14 +14,22 @@
 
 class CMultiLineLabel;
 class TransparentFilledRectangle;
+class LRClickableArea;
 
 class RoguelikeRulesOverlay : public CIntObject
 {
 	std::shared_ptr<TransparentFilledRectangle> background;
 	std::shared_ptr<CMultiLineLabel> label;
+	std::shared_ptr<LRClickableArea> clickArea;
+
+	Point savedPosition;
 
 	std::string buildRulesText() const;
+	std::string buildPopupText() const;
+	std::string getDailyEventShortText() const;
 
 public:
 	RoguelikeRulesOverlay(const Point & position);
+	void rebuild();
+	void show(Canvas & to) override;
 };

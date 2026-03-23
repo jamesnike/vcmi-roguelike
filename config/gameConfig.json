@@ -863,6 +863,14 @@
 			}
 		},
 
+		"dailyEvents" :
+		{
+			// Enable daily events (roguelike mode overrides to true)
+			"enabled" : false,
+			// Probability (percentage) of a daily event occurring each day
+			"probability" : 20
+		},
+
 		"campaign" :
 		{
 			// Unlock all campaigns

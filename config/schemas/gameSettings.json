@@ -77,6 +77,14 @@
 				"unlockAll" : { "type" : "boolean" }
 			}
 		},
+		"dailyEvents": {
+			"type" : "object",
+			"additionalProperties" : false,
+			"properties" : {
+				"enabled" : { "type" : "boolean" },
+				"probability" : { "type" : "number" }
+			}
+		},
 		"cheats": {
 			"type" : "object",
 			"additionalProperties" : false,

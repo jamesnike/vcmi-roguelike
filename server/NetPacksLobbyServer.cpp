@@ -148,6 +148,10 @@ void ApplyOnServerNetPackVisitor::visitLobbySetMap(LobbySetMap & pack)
 
 void ApplyOnServerNetPackVisitor::visitLobbySetCampaign(LobbySetCampaign & pack)
 {
+	logGlobal->info("[PromoteTrace] visitLobbySetCampaign: promotedRules=%d stageRulePromotionDone=%d",
+		static_cast<int>(pack.ourCampaign->getPromotedStageRules().size()),
+		pack.ourCampaign->isStageRulePromotionDone() ? 1 : 0);
+
 	srv.si->mapname = pack.ourCampaign->getFilename();
 	srv.si->mode = EStartMode::CAMPAIGN;
 	srv.si->campState = pack.ourCampaign;
@@ -187,6 +191,16 @@ void ApplyOnServerNetPackVisitor::visitLobbySetCampaignBonus(LobbySetCampaignBon
 
 	if(srv.si && srv.si->campState && srv.si->campState->isRoguelikeCampaign() && !pack.extraTierChoiceByIndex.empty())
 		srv.si->campState->applyExtraTierChoices(srv.campaignMap, pack.extraTierChoiceByIndex);
+
+	if(srv.si && srv.si->campState && srv.si->campState->isRoguelikeCampaign())
+	{
+		if(pack.refreshCostGold != 0 || pack.refreshCostOre != 0 || pack.refreshCostWood != 0 || pack.refreshCostExp != 0)
+		{
+			srv.si->campState->setRefreshCosts(pack.refreshCostGold, pack.refreshCostOre, pack.refreshCostWood, pack.refreshCostExp);
+			logGlobal->info("Roguelike refresh costs stored: gold=%d ore=%d wood=%d exp=%lld",
+				pack.refreshCostGold, pack.refreshCostOre, pack.refreshCostWood, static_cast<long long>(pack.refreshCostExp));
+		}
+	}
 
 	if(pack.bonusIds.empty())
 		srv.setCampaignBonus(pack.bonusId);
@@ -389,7 +403,15 @@ void ApplyOnServerNetPackVisitor::visitLobbyCampaignAction(LobbyCampaignAction &
 			}
 
 			if(!advanced)
+			{
 				logGlobal->info("AUTO_ADVENTURE WIN: campaign finished (no more scenarios).");
+				campState->skipStageRulePromotion();
+			}
+
+			logGlobal->info("AUTO_ADVENTURE WIN: promotedRules=%d stageRulePromotionDone=%d lastScenario=%s",
+				static_cast<int>(campState->getPromotedStageRules().size()),
+				campState->isStageRulePromotionDone() ? 1 : 0,
+				campState->lastScenario().has_value() ? std::to_string(campState->lastScenario()->getNum()).c_str() : "none");
 
 			pack.autoAdventureWon = true;
 		}
@@ -421,6 +443,106 @@ void ApplyOnServerNetPackVisitor::visitLobbyCampaignAction(LobbyCampaignAction &
 			pack.autoAdventureWon = false;
 		}
 
+		result = true;
+		return;
+	}
+
+	if(pack.action == LobbyCampaignAction::EAction::PROMOTE_STAGE_RULE)
+	{
+		if(!srv.si || !srv.si->campState || !srv.si->campState->isRoguelikeCampaign())
+		{ result = false; return; }
+
+		auto * campState = srv.si->campState.get();
+		if(campState->isStageRulePromotionDone())
+		{ result = true; return; }
+
+		if(pack.promoteRuleIndex < 0)
+		{
+			campState->skipStageRulePromotion();
+			logGlobal->info("PROMOTE_STAGE_RULE: player skipped promotion");
+		}
+		else
+		{
+			auto lastScen = campState->lastScenario();
+			if(!lastScen.has_value())
+			{ result = false; return; }
+
+			const auto & prevRules = campState->getRawStageRules(*lastScen);
+			if(pack.promoteRuleIndex >= static_cast<int>(prevRules.size()))
+			{ result = false; return; }
+
+			auto rule = prevRules[pack.promoteRuleIndex];
+			campState->promoteStageRule(rule);
+			if(pack.promoteRuleTierChoice >= 0)
+				campState->setPromotedRuleTierChoice(rule, pack.promoteRuleTierChoice);
+			logGlobal->info("PROMOTE_STAGE_RULE: promoted rule %d (%s), total promoted=%d tierChoice=%d",
+				static_cast<int>(rule), getStageRuleDisplayText(rule).c_str(),
+				static_cast<int>(campState->getPromotedStageRules().size()),
+				pack.promoteRuleTierChoice);
+		}
+		result = true;
+		return;
+	}
+
+	if(pack.action == LobbyCampaignAction::EAction::USE_COMPLETION_TICKET_LOBBY)
+	{
+		auto * campState = srv.si->campState.get();
+		if(!campState || !campState->isRoguelikeCampaign())
+		{ result = false; return; }
+
+		if(campState->currentScenario()
+			&& CampaignState::isBossStage(*campState->currentScenario()))
+		{
+			logGlobal->info("USE_COMPLETION_TICKET_LOBBY blocked: boss stage");
+			result = false;
+			return;
+		}
+
+		if(!campState->hasRoguelikeTickets())
+		{
+			logGlobal->info("USE_COMPLETION_TICKET_LOBBY blocked: no tickets remaining");
+			result = false;
+			return;
+		}
+
+		{
+			const int diff = std::clamp(static_cast<int>(srv.si->difficulty), 0, 4);
+			const int winChance = campState->getAutoAdventureWinChance(diff);
+			if(winChance < 20)
+			{
+				logGlobal->info("USE_COMPLETION_TICKET_LOBBY blocked: win chance %d%% < 20%%", winChance);
+				result = false;
+				return;
+			}
+		}
+
+		campState->spendRoguelikeTicket();
+		logGlobal->info("USE_COMPLETION_TICKET_LOBBY: tickets remaining = %d", campState->getRoguelikeTickets());
+
+		const int diff = std::clamp(static_cast<int>(srv.si->difficulty), 0, 4);
+		campState->onAutoAdventureVictory(diff);
+
+		campState->recordScenarioDifficulty(*campState->currentScenario(), srv.si->difficulty);
+		campState->setCurrentMapAsConquered({});
+
+		bool advanced = false;
+		for(auto scenarioID : campState->allScenarios())
+		{
+			if(campState->isAvailable(scenarioID))
+			{
+				srv.setCampaignMap(scenarioID);
+				advanced = true;
+				break;
+			}
+		}
+
+		if(!advanced)
+		{
+			logGlobal->info("USE_COMPLETION_TICKET_LOBBY: campaign finished (no more scenarios).");
+			campState->skipStageRulePromotion();
+		}
+
+		pack.autoAdventureWon = true;
 		result = true;
 		return;
 	}
@@ -510,6 +632,57 @@ void ApplyOnServerNetPackVisitor::visitLobbyCampaignAction(LobbyCampaignAction &
 			result = false;
 			return;
 		}
+
+		PlayerCheated playerCheated;
+		playerCheated.player = humanPlayer;
+		playerCheated.winningCheatCode = true;
+		srv.gh->sendAndApply(playerCheated);
+		srv.gh->checkVictoryLossConditionsForPlayer(humanPlayer);
+		result = true;
+		return;
+	}
+	case LobbyCampaignAction::EAction::USE_COMPLETION_TICKET:
+	{
+		auto * campState = srv.gh->gs->getStartInfo()->campState.get();
+		if(!campState || !campState->isRoguelikeCampaign())
+		{ result = false; return; }
+
+		if(campState->currentScenario()
+			&& CampaignState::isBossStage(*campState->currentScenario()))
+		{
+			logGlobal->info("USE_COMPLETION_TICKET blocked: boss stage must be played manually");
+			result = false;
+			return;
+		}
+
+		if(!campState->hasRoguelikeTickets())
+		{
+			logGlobal->info("USE_COMPLETION_TICKET blocked: no tickets remaining");
+			result = false;
+			return;
+		}
+
+		{
+			const int diff = std::clamp(static_cast<int>(srv.si->difficulty), 0, 4);
+			const int winChance = campState->getAutoAdventureWinChance(diff);
+			if(winChance < 20)
+			{
+				logGlobal->info("USE_COMPLETION_TICKET blocked: win chance %d%% < 20%%", winChance);
+				result = false;
+				return;
+			}
+		}
+
+		campState->setCompletionTicketInProgress(true);
+		if(srv.si->campState)
+			srv.si->campState->spendRoguelikeTicket();
+
+		logGlobal->info("USE_COMPLETION_TICKET: si tickets remaining = %d",
+			srv.si->campState ? srv.si->campState->getRoguelikeTickets() : -1);
+
+		auto humanPlayer = findHumanPlayer();
+		if(!humanPlayer.isValidPlayer())
+		{ result = false; return; }
 
 		PlayerCheated playerCheated;
 		playerCheated.player = humanPlayer;
@@ -609,7 +782,9 @@ void ApplyOnServerAfterAnnounceNetPackVisitor::visitLobbyCampaignAction(LobbyCam
 	|| pack.action == LobbyCampaignAction::EAction::REFRESH_BONUSES
 	|| pack.action == LobbyCampaignAction::EAction::REMOVE_PERSISTENT_BONUS
 	|| pack.action == LobbyCampaignAction::EAction::APPLY_ARMY_OVERFLOW_RESOLUTION
+	|| pack.action == LobbyCampaignAction::EAction::PROMOTE_STAGE_RULE
 	|| pack.action == LobbyCampaignAction::EAction::AUTO_ADVENTURE
+	|| pack.action == LobbyCampaignAction::EAction::USE_COMPLETION_TICKET_LOBBY
 	|| (pack.action == LobbyCampaignAction::EAction::AUTO_ADVENTURE_INGAME && !pack.autoAdventureWon))
 		srv.updateAndPropagateLobbyState();
 }

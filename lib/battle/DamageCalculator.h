@@ -11,6 +11,7 @@
 #pragma once
 
 #include "../GameConstants.h"
+#include "BattleSide.h"
 
 VCMI_LIB_NAMESPACE_BEGIN
 
@@ -67,6 +68,7 @@ class DLL_LINKAGE DamageCalculator
 	double getDefenseMagicFactor() const;
 	double getDefenseMindFactor() const;
 	int64_t getDamageCap() const;
+	int applyRoguelikeHeroStatCap(int totalStat, BattleSide side, PrimarySkill skill) const;
 
 	std::vector<double> getAttackFactors() const;
 	std::vector<double> getDefenseFactors() const;

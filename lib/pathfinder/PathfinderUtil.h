@@ -13,6 +13,7 @@
 #include "../mapping/TerrainTile.h"
 #include "../mapping/MapTilesStorage.h"
 #include "../callback/IGameInfoCallback.h"
+#include "../gameState/CGameState.h"
 #include "CGPathNode.h"
 
 VCMI_LIB_NAMESPACE_BEGIN
@@ -27,6 +28,13 @@ namespace PathfinderUtil
 	{
 		if(!fow[pos])
 			return EPathAccessibility::BLOCKED;
+
+		if (gameInfo.gameState().currentDailyEvent == EDailyEventType::ROADBLOCKS)
+		{
+			uint32_t hash = static_cast<uint32_t>(pos.x * 7919 + pos.y * 7901 + pos.z * 7883 + gameInfo.gameState().day * 0x9E3779B9);
+			if ((hash % 100) < 6)
+				return EPathAccessibility::BLOCKED;
+		}
 
 		switch(layer)
 		{

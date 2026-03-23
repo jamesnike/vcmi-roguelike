@@ -23,6 +23,7 @@
 #include "../../lib/CConfigHandler.h"
 #include "../../lib/IGameSettings.h"
 #include "../../lib/gameState/CGameState.h"
+#include "../../lib/campaign/CampaignState.h"
 #include "../../lib/gameState/UpgradeInfo.h"
 #include "../../lib/serializer/CTypeList.h"
 #include "../../lib/networkPacks/PacksForClient.h"
@@ -175,9 +176,16 @@ void AIGateway::gameOver(PlayerColor player, const EVictoryLossCheckResult & vic
 		{
 			logAi->debug("AIGateway: Player %d (%s) lost. It's me. What a disappointment! :(", player, player.toString());
 		}
-
-		nullkiller->makingTurnInterruption.interruptThread();
 	}
+
+	// Interrupt ongoing AI computation whenever any player wins or loses.
+	// When a human player loses the game will transition back to the lobby
+	// (roguelike ABANDON_STAGE or endGameplay).  If the AI keeps computing,
+	// finishGameplay() -> finish() -> asyncTasks->wait() blocks until the AI
+	// hits an interruptionPoint(), causing the loading screen to hang.
+	// Interrupting here ensures the async task terminates promptly.
+	// If the AI later receives a new turn (yourTurn()), the flag is reset.
+	nullkiller->makingTurnInterruption.interruptThread();
 }
 
 void AIGateway::artifactPut(const ArtifactLocation & al)
@@ -498,8 +506,16 @@ std::optional<BattleAction> AIGateway::makeSurrenderRetreatDecision(const Battle
 	double ourStrength = battleState.getOurStrength();
 	double fightRatio = ourStrength / (double)battleState.getEnemyStrength();
 
-	// if we have no towns - things are already bad, so retreat is not an option.
-	if(cc->getTownsInfo().size() && ourStrength < nullkiller->settings->getRetreatThresholdAbsolute() && fightRatio < nullkiller->settings->getRetreatThresholdRelative() && battleState.canFlee)
+	float thresholdRelative = nullkiller->settings->getRetreatThresholdRelative();
+	float thresholdAbsolute = nullkiller->settings->getRetreatThresholdAbsolute();
+
+	if(cc->hasRoguelikeStageRule(RoguelikeStageRuleType::AI_FLEE_WILLINGNESS))
+	{
+		thresholdRelative = std::max(thresholdRelative, 0.3f);
+		thresholdAbsolute = 100000;
+	}
+
+	if(cc->getTownsInfo().size() && ourStrength < thresholdAbsolute && fightRatio < thresholdRelative && battleState.canFlee)
 	{
 		return BattleAction::makeRetreat(battleState.ourSide);
 	}
@@ -792,8 +808,7 @@ void AIGateway::makeTurn()
 	}
 	catch (const TerminationRequestedException &)
 	{
-		logAi->debug("Making turn thread has been interrupted while nullkiller->makeTurn(). We'll end without calling endTurn.");
-		return;
+		logAi->debug("Making turn thread has been interrupted while nullkiller->makeTurn(). Attempting endTurn().");
 	}
 	catch (const std::exception & e)
 	{

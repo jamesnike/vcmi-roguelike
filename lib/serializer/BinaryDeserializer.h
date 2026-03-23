@@ -67,7 +67,11 @@ private:
 		uint32_t length;
 		load(length);
 		//NOTE: also used for h3m's embedded in campaigns, so it may be quite large in some cases (e.g. XXL maps with multiple objects)
-		if(length > 1000000)
+		if(length > 100000000)
+		{
+			throw std::runtime_error("Deserialization error: unreasonable collection length " + std::to_string(length) + " — save may be corrupted or incompatible");
+		}
+		else if(length > 1000000)
 		{
 			logGlobal->warn("Warning: very big length: %d", length);
 		};

@@ -107,14 +107,14 @@ void Timed::apply(ServerCallback * server, const Mechanics * m, const EffectTarg
 	convertBonus(m, duration, converted);
 
 	std::shared_ptr<const Bonus> peculiarBonus = nullptr;
-	std::shared_ptr<const Bonus> addedValueBonus = nullptr;
+	TConstBonusListPtr allAddedValueBonuses;
 	std::shared_ptr<const Bonus> fixedValueBonus = nullptr; 
 
 	const auto *casterHero = dynamic_cast<const CGHeroInstance *>(m->caster);
 	if(casterHero)
 	{ 
 		peculiarBonus = casterHero->getFirstBonus(Selector::typeSubtype(BonusType::SPECIAL_PECULIAR_ENCHANT, BonusSubtypeID(m->getSpellId())));
-		addedValueBonus = casterHero->getFirstBonus(Selector::typeSubtype(BonusType::SPECIAL_ADD_VALUE_ENCHANT, BonusSubtypeID(m->getSpellId())));
+		allAddedValueBonuses = casterHero->getBonuses(Selector::typeSubtype(BonusType::SPECIAL_ADD_VALUE_ENCHANT, BonusSubtypeID(m->getSpellId())));
 		fixedValueBonus = casterHero->getFirstBonus(Selector::typeSubtype(BonusType::SPECIAL_FIXED_VALUE_ENCHANT, BonusSubtypeID(m->getSpellId())));
 	}	
 	//TODO: does hero specialty should affects his stack casting spells?
@@ -184,12 +184,12 @@ void Timed::apply(ServerCallback * server, const Mechanics * m, const EffectTarg
 
 		}
 
-		if(addedValueBonus && addedValueBonus->parameters)
+		if(allAddedValueBonuses)
 		{
-			for(Bonus & b : buffer)
-			{
-				b.val += addedValueBonus->parameters->toNumber();
-			}
+			for(const auto & avb : *allAddedValueBonuses)
+				if(avb->parameters)
+					for(Bonus & b : buffer)
+						b.val += avb->parameters->toNumber();
 		}
 		if(fixedValueBonus && fixedValueBonus->parameters)
 		{

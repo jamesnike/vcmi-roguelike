@@ -23,6 +23,7 @@
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapping/TerrainTile.h"
+#include "../../lib/networkPacks/StackLocation.h"
 #include "../../lib/networkPacks/PacksForClient.h"
 #include "../../lib/gameState/CGameState.h"
 #include "../../lib/gameState/TavernHeroesPool.h"
@@ -178,6 +179,17 @@ bool HeroPoolProcessor::hireHero(const ObjectInstanceID & objectID, const HeroTy
 	if (!playerState && gameHandler->complain("Invalid player!"))
 		return false;
 
+	// Rule 15: HERO_FATIGUE_TRIPLED → max 1 hero recruitment per turn (perm only)
+	{
+		const auto & campState = gameHandler->gameInfo().getStartInfo()->campState;
+		if(campState && campState->isRoguelikeCampaign()
+		   && campState->hasPromotedStageRule(RoguelikeStageRuleType::HERO_FATIGUE_TRIPLED))
+		{
+			if(playerState->heroHiresThisDay >= 1 && gameHandler->complain("Stage rule: max 1 hero per turn!"))
+				return false;
+		}
+	}
+
 	const int hireCost = GameConstants::HERO_GOLD_COST * (1 << playerState->heroHiresThisDay);
 
 	if (playerState->resources[EGameResID::GOLD] < hireCost && gameHandler->complain("Not enough gold for buying hero!"))
@@ -268,8 +280,41 @@ bool HeroPoolProcessor::hireHero(const ObjectInstanceID & objectID, const HeroTy
 	// apply netpack -> this will remove hired hero from pool
 	gameHandler->sendAndApply(hr);
 
-	// Roguelike: AI-recruited heroes start at level 1 (no stage-scaled experience).
-	// Only starting heroes receive the experience bonus (applied in initHeroes).
+	// Rule 64: ENCHANTER_ON_RECRUIT → hired heroes get 3 Enchanters
+	{
+		const auto * si = gameHandler->gameState().getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign())
+		{
+			auto scen = si->campState->currentScenario();
+			if(scen)
+			{
+				const auto & stRules = si->campState->getStageRules(*scen);
+				if(std::find(stRules.begin(), stRules.end(), RoguelikeStageRuleType::ENCHANTER_ON_RECRUIT) != stRules.end())
+				{
+					const auto & heroes = gameHandler->gameState().getPlayerState(player)->getHeroes();
+					const CGHeroInstance * hiredHero = nullptr;
+					for(const auto * h : heroes)
+					{
+						if(h->getHeroTypeID() == heroToRecruit)
+						{ hiredHero = h; break; }
+					}
+					if(hiredHero)
+					{
+						SlotID freeSlot = hiredHero->getFreeSlot();
+						if(freeSlot.validSlot())
+						{
+							gameHandler->insertNewStack(StackLocation(hiredHero->id, freeSlot), CreatureID(136).toCreature(), 3);
+							logGlobal->info("ENCHANTER_ON_RECRUIT: added 3 Enchanters to hired hero %s",
+								hiredHero->getNameTranslated());
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Roguelike: the first 3 AI-recruited heroes receive half the stage-scaled
+	// starting experience.  After that, no experience bonus.
 	// Spells are still granted at higher stages so AI recruits aren't completely
 	// outclassed in the spell department.
 	{
@@ -279,10 +324,26 @@ bool HeroPoolProcessor::hireHero(const ObjectInstanceID & objectID, const HeroTy
 			const int stageIndex = static_cast<int>(si->campState->conqueredScenarios().size());
 
 			const CGHeroInstance * hiredHero = nullptr;
-			for(const auto * h : gameHandler->gameState().getPlayerState(player)->getHeroes())
+			const auto & heroes = gameHandler->gameState().getPlayerState(player)->getHeroes();
+			for(const auto * h : heroes)
 			{
 				if(h->getHeroTypeID() == heroToRecruit)
 				{ hiredHero = h; break; }
+			}
+
+			// Half experience for the first 3 recruited heroes (hero count includes
+			// the starting hero, so total <= 4 means at most 3 recruits so far).
+			if(hiredHero && stageIndex > 0 && heroes.size() <= 4)
+			{
+				const int lateStages = std::max(0, stageIndex - 9);
+				const int earlyStages = stageIndex - lateStages;
+				const int64_t halfExpBonus = (earlyStages * 600 + lateStages * 1000) / 2;
+				if(halfExpBonus > 0)
+				{
+					gameHandler->giveExperience(hiredHero, halfExpBonus);
+					logGlobal->info("ROGUELIKE AI hired hero exp: hero=%s stage=%d +exp=%d (half bonus, hero#%d)",
+						hiredHero->getNameTranslated(), stageIndex, static_cast<int>(halfExpBonus), static_cast<int>(heroes.size()));
+				}
 			}
 
 			// Spells: stage 5+ → level 3, stage 10+ → level 4, stage 15+ → level 5

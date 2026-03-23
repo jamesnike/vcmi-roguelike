@@ -30,7 +30,7 @@
 
 void ApplyGhNetPackVisitor::visitSaveGame(SaveGame & pack)
 {
-	const bool isAutosave = pack.fname.find("Saves/Autosave") != std::string::npos;
+	const bool isAutosave = pack.fname.find("Autosave") != std::string::npos;
 	if (!isAutosave && gh.gs->getStartInfo()->campState && gh.gs->getStartInfo()->campState->isRoguelikeCampaign())
 	{
 		logGlobal->warn("Manual save blocked for roguelike campaign mode");

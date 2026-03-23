@@ -120,9 +120,17 @@ void TownPlacer::placeTowns(ObjectManager & manager)
 			//register MAIN town of zone only
 			map.registerZone(town->getFactionID());
 		}
+		else if(player.isValidPlayer())
+		{
+			// Player zones MUST have their main town placed so that
+			// placeStartingHeroes can create the starting hero.
+			// Trigger regeneration instead of silently falling back.
+			throw rmgException(boost::str(boost::format(
+				"TownPlacer: failed to place main town for player %d in zone %d")
+				% player.getNum() % zone.getId()));
+		}
 		else
 		{
-			// Avoid hard failure; let generic required-object placement try a valid tile later.
 			manager.addRequiredObject(RequiredObjectInfo(town, 0, true));
 		}
 		

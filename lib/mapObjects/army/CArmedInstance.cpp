@@ -19,6 +19,8 @@
 #include "../../mapping/TerrainTile.h"
 #include "../../GameLibrary.h"
 #include "../../gameState/CGameState.h"
+#include "../../campaign/CampaignState.h"
+#include "../../StartInfo.h"
 
 VCMI_LIB_NAMESPACE_BEGIN
 
@@ -105,7 +107,20 @@ void CArmedInstance::updateMoraleBonusFromArmy()
 	}
 	else if(!factions.empty()) // no bonus from empty garrison
 	{
-		b->val = 2 - static_cast<si32>(factionsInArmy);
+		int factionPenalty = 2 - static_cast<si32>(factionsInArmy);
+
+		// Stage rule MORALE_PENALTY positive effect: mixed creatures cause no morale loss (perm only)
+		if(cb)
+		{
+			const auto * si = cb->getStartInfo();
+			if(si && si->campState && si->campState->isRoguelikeCampaign()
+			   && si->campState->hasPromotedStageRule(RoguelikeStageRuleType::MORALE_PENALTY))
+			{
+				factionPenalty = 0;
+			}
+		}
+
+		b->val = factionPenalty;
 		bonusDescription.appendTextID("core.arraytxt.114"); //Troops of %d alignments %d
 		bonusDescription.replaceNumber(factionsInArmy);
 	}

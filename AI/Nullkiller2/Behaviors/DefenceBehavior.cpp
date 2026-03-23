@@ -21,6 +21,7 @@
 #include "../Goals/ExecuteHeroChain.h"
 #include "../Goals/RecruitHero.h"
 #include "../Markers/DefendTown.h"
+#include "../../../lib/CPlayerState.h"
 
 namespace NK2AI
 {
@@ -401,7 +402,9 @@ void DefenceBehavior::evaluateRecruitingHero(Goals::TGoalVec & tasks, const HitM
 		return;
 
 	// TODO: Mircea: Replace with aiNk->heroManager->canRecruitHero(town) but skip limit?
-	if(town->hasBuilt(BuildingID::TAVERN) && aiNk->cc->getResourceAmount(EGameResID::GOLD) > GameConstants::HERO_GOLD_COST)
+	const auto * ps = aiNk->cc->getPlayerState(aiNk->playerID);
+	const int hireCost = GameConstants::HERO_GOLD_COST * (1 << ps->heroHiresThisDay);
+	if(town->hasBuilt(BuildingID::TAVERN) && aiNk->cc->getResourceAmount(EGameResID::GOLD) > hireCost)
 	{
 		const auto heroesInTavern = aiNk->cc->getAvailableHeroes(town);
 		for(auto hero : heroesInTavern)

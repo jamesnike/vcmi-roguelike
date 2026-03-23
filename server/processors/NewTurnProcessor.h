@@ -44,6 +44,16 @@ class NewTurnProcessor : boost::noncopyable
 
 	void updateNeutralTownGarrison(const CGTownInstance * t, int currentWeek) const;
 
+	EDailyEventType pickDailyEvent(int32_t day, int32_t & outParam);
+	void applyDailyEventImmediate(EDailyEventType event, int32_t param, const NewTurn & n);
+	void applyDailyEventBonuses(EDailyEventType event, int32_t param);
+	InfoWindow createDailyEventInfoWindow(EDailyEventType event, int32_t param);
+
+	bool isFirstWeekEvent(EDailyEventType event) const;
+	void applyFirstWeekEventInteractive(EDailyEventType event, PlayerColor player);
+	void applyFirstWeekEventNonInteractive(EDailyEventType event);
+	void checkFirstWeekChallengeRewards(int currentDay);
+
 public:
 	NewTurnProcessor(CGameHandler * gameHandler);
 

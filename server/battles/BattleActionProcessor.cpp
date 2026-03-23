@@ -86,11 +86,35 @@ bool BattleActionProcessor::doSurrenderAction(const CBattleInfoCallback & battle
 		return false;
 	}
 
+	const auto & gs = gameHandler->gameState();
+	bool freeSurrender = false;
+	const auto * startInfo = gs.getStartInfo();
+	if(startInfo && startInfo->campState && startInfo->campState->isRoguelikeCampaign())
+	{
+		auto * campState = startInfo->campState.get();
+		auto currentScenario = campState->currentScenario();
+		if(currentScenario)
+		{
+			const auto & rules = campState->getStageRules(*currentScenario);
+			if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::AI_FLEE_WILLINGNESS) != rules.end()
+			   && !gs.roguelikeFreeSurrenderUsed)
+			{
+				freeSurrender = true;
+			}
+		}
+	}
+
+	if(freeSurrender)
+		cost = 0;
+
 	if (gameHandler->gameInfo().getResource(player, EGameResID::GOLD) < cost)
 	{
 		gameHandler->complain("Not enough gold to surrender!");
 		return false;
 	}
+
+	if(freeSurrender)
+		gameHandler->gs->roguelikeFreeSurrenderUsed = true;
 
 	gameHandler->giveResource(player, EGameResID::GOLD, -cost);
 	owner->setBattleResult(battle, EBattleResult::SURRENDER, battle.otherSide(ba.side));
@@ -129,7 +153,25 @@ bool BattleActionProcessor::doHeroSpellAction(const CBattleInfoCallback & battle
 		return false;
 	}
 
-	parameters.cast(gameHandler->spellcastEnvironment(), ba.getTarget(&battle));
+	auto spellTarget = ba.getTarget(&battle);
+
+	if (gameHandler->gameState().currentDailyEvent == EDailyEventType::SPELL_TARGET_CHAOS && !spellTarget.empty())
+	{
+		uint32_t chaosSeed = static_cast<uint32_t>(gameHandler->gameState().day * 0x9E3779B9) ^ ba.spell.getNum() ^ ba.stackNumber;
+		if ((chaosSeed % 2) == 0)
+		{
+			auto aliveStacks = battle.battleGetAllStacks(true);
+			if (!aliveStacks.empty())
+			{
+				const auto * randomUnit = aliveStacks[chaosSeed % aliveStacks.size()];
+				spellTarget.clear();
+				spellTarget.emplace_back(randomUnit);
+				logGlobal->info("SPELL_TARGET_CHAOS: spell %d redirected to unit %d", ba.spell.getNum(), randomUnit->unitId());
+			}
+		}
+	}
+
+	parameters.cast(gameHandler->spellcastEnvironment(), spellTarget);
 	gameHandler->useChargeBasedSpell(h->id, ba.spell);
 
 	return true;
@@ -1536,13 +1578,13 @@ void BattleActionProcessor::applyBattleEffects(const CBattleInfoCallback & battl
 		const auto * campSt = gameHandler->gameState().getStartInfo()->campState.get();
 		if(campSt && campSt->isRoguelikeCampaign())
 		{
-			// Rule 4: AIR_EARTH_MAGIC_DOUBLE_DAMAGE — defender is human, double incoming damage
+			// Rule 4: AIR_EARTH_MAGIC_DOUBLE_DAMAGE — defender is human, +50% incoming damage
 			if(campSt->hasBuiltInRule(RoguelikeBuiltInRuleType::AIR_EARTH_MAGIC_DOUBLE_DAMAGE))
 			{
 				PlayerColor defPlayer = battle.sideToPlayer(def->unitSide());
 				const auto * defPS = gameHandler->gameInfo().getPlayerState(defPlayer);
 				if(defPS && defPS->isHuman())
-					bsa.damageAmount *= 2;
+					bsa.damageAmount = bsa.damageAmount * 3 / 2;
 			}
 
 			// Rule 8: DOMINANCE_LIVES_NO_WALLS — human player's turrets deal double damage

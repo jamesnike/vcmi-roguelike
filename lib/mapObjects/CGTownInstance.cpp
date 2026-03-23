@@ -426,6 +426,9 @@ DamageRange CGTownInstance::applyWallDamageRule(DamageRange base) const
 
 DamageRange CGTownInstance::getTowerDamageRange() const
 {
+	if (cb && cb->gameState().currentDailyEvent == EDailyEventType::WALLS_NO_DAMAGE)
+		return {0, 0};
+
 	// http://heroes.thelazy.net/wiki/Arrow_tower
 	static constexpr int baseDamage = 6;
 	static constexpr int extraDamage = 1;
@@ -437,6 +440,9 @@ DamageRange CGTownInstance::getTowerDamageRange() const
 
 DamageRange CGTownInstance::getKeepDamageRange() const
 {
+	if (cb && cb->gameState().currentDailyEvent == EDailyEventType::WALLS_NO_DAMAGE)
+		return {0, 0};
+
 	// http://heroes.thelazy.net/wiki/Arrow_tower
 	static constexpr int baseDamage = 10;
 	static constexpr int extraDamage = 2;
@@ -670,6 +676,13 @@ int CGTownInstance::getMarketEfficiency() const
 
 	int marketCount = p->valOfBonuses(BonusType::MARKETPLACE_ACCESS);
 
+	const auto * si = cb->getStartInfo();
+	if(si && si->campState && si->campState->isRoguelikeCampaign()
+	   && si->campState->hasPromotedStageRule(RoguelikeStageRuleType::MARKET_BUILDING_COSTLY))
+	{
+		marketCount *= 2;
+	}
+
 	return marketCount;
 }
 
@@ -754,12 +767,18 @@ void CGTownInstance::recreateBuildingsBonuses()
 
 	for(const auto & bid : builtBuildings)
 	{
+		auto buildingIt = getTown()->buildings.find(bid);
+		if(buildingIt == getTown()->buildings.end() || !buildingIt->second)
+			continue;
+
 		bool bonusesReplacedByUpgrade = false;
 
 		for(const auto & upgradeID : builtBuildings)
 		{
-			const auto & upgrade = getTown()->buildings.at(upgradeID);
-			if (upgrade->getBase() == bid && upgrade->upgradeReplacesBonuses)
+			auto upgradeIt = getTown()->buildings.find(upgradeID);
+			if(upgradeIt == getTown()->buildings.end() || !upgradeIt->second)
+				continue;
+			if (upgradeIt->second->getBase() == bid && upgradeIt->second->upgradeReplacesBonuses)
 				bonusesReplacedByUpgrade = true;
 		}
 
@@ -767,7 +786,7 @@ void CGTownInstance::recreateBuildingsBonuses()
 		if (bonusesReplacedByUpgrade)
 			continue;
 
-		const auto & building = getTown()->buildings.at(bid);
+		const auto & building = buildingIt->second;
 
 		if(building->buildingBonuses.empty())
 			continue;
@@ -960,6 +979,13 @@ TResources CGTownInstance::getBuildingCost(const BuildingID & buildingID) const
 		return TResources();
 	}
 
+	if (cb && cb->gameState().currentDailyEvent == EDailyEventType::FREE_BUILDING)
+	{
+		uint8_t playerBit = 1u << tempOwner.getNum();
+		if (!(cb->gameState().freeBuildingUsed & playerBit))
+			return TResources();
+	}
+
 	TResources base = getTown()->buildings.at(buildingID)->resources;
 
 	// Roguelike: 20% cost reduction per qualifying hero stationed in the starting town.
@@ -1016,6 +1042,18 @@ TResources CGTownInstance::getBuildingCost(const BuildingID & buildingID) const
 			{
 				base[EGameResID::GOLD] *= 2;
 			}
+			if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::MARKET_BUILDING_COSTLY) != rules.end()
+			   && buildingID == BuildingIDBase::MARKETPLACE)
+			{
+				for(GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
+					base[r] *= 2;
+			}
+			// Rule 24: RESOURCE_INCOME_HALVED → building cost -10% (perm only)
+			if(si->campState->hasPromotedStageRule(RoguelikeStageRuleType::RESOURCE_INCOME_HALVED))
+			{
+				for(GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
+					base[r] = base[r] * 90 / 100;
+			}
 		}
 	}
 
@@ -1025,6 +1063,14 @@ TResources CGTownInstance::getBuildingCost(const BuildingID & buildingID) const
 ResourceSet CGTownInstance::getCreatureRecruitCost(const CCreature * c) const
 {
 	if(!c) return {};
+
+	if (cb && cb->gameState().currentDailyEvent == EDailyEventType::FREE_TIER_RECRUITMENT
+		&& c->getLevel() == cb->gameState().dailyEventParam)
+		return TResources();
+
+	if (cb && cb->gameState().currentDailyEvent == EDailyEventType::RECRUITMENT_BAN)
+		return TResources();
+
 	TResources base = c->getFullRecruitCost();
 
 	const auto * si = cb->getStartInfo();
@@ -1073,7 +1119,7 @@ ResourceSet CGTownInstance::getCreatureRecruitCost(const CCreature * c) const
 			const auto * ownerPS = cb->getPlayerState(getOwner());
 			if(ownerPS && ownerPS->isHuman())
 			{
-				int buildCount = 0;
+				double costPct = 50.0;
 				const int32_t startID = si->campState->getRoguelikeStartingTownObjectID();
 				if(startID >= 0)
 				{
@@ -1081,16 +1127,28 @@ ResourceSet CGTownInstance::getCreatureRecruitCost(const CCreature * c) const
 					{
 						if(psTown->id.getNum() == startID)
 						{
-							buildCount = static_cast<int>(psTown->getBuildings().size());
+							int buildCount = static_cast<int>(psTown->getBuildings().size());
+							costPct = std::min(100.0, 5.0 + buildCount * 12.0);
 							break;
 						}
 					}
 				}
-				double costPct = std::min(100.0, 5.0 + buildCount * 12.0);
-				logGlobal->info("BUILDING_COST_RECRUITMENT (client): startID=%d buildCount=%d costPct=%.1f thisID=%d",
-					startID, buildCount, costPct, id.getNum());
+				logGlobal->info("BUILDING_COST_RECRUITMENT (client): startID=%d costPct=%.1f thisID=%d",
+					startID, costPct, id.getNum());
 				for(GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
 					base[r] = static_cast<int>(std::ceil(base[r] * costPct / 100.0));
+			}
+		}
+
+		// Rule 16: RANDOM_TIER_STATS_HALVED → nerfed tier recruitment cost -50% (perm only)
+		if(si->campState->hasPromotedStageRule(RoguelikeStageRuleType::RANDOM_TIER_STATS_HALVED)
+		   && si->campState->currentScenario().has_value())
+		{
+			int nerfedTier = si->campState->getNerfedCreatureTier(*si->campState->currentScenario());
+			if(c->getLevel() == nerfedTier)
+			{
+				for(GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
+					base[r] = base[r] / 2;
 			}
 		}
 	}

@@ -27,6 +27,7 @@
 #include "../mapping/CMap.h"
 #include "../CPlayerState.h"
 #include "../StartInfo.h"
+#include "../campaign/CampaignState.h"
 #include "../serializer/JsonSerializeFormat.h"
 #include "../mapObjectConstructors/AObjectTypeHandler.h"
 #include "../mapObjectConstructors/CObjectClassesHandler.h"
@@ -101,6 +102,21 @@ void CGMine::onHeroVisit(IGameEventCallback & gameEvents, const CGHeroInstance *
 		ynd.text.appendLocalString(EMetaText::ADVOB_TXT, isAbandoned() ? 84 : 187); //TODO: alternative text for custom guards
 		gameEvents.showBlockingDialog(this, &ynd);
 		return;
+	}
+
+	// Rule 54: AI_CREATURES_SPEED_PLUS_2 → AI can't capture human mines for 2 weeks (perm only)
+	if(cb)
+	{
+		const auto * si = cb->getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign()
+		   && si->campState->hasPromotedStageRule(RoguelikeStageRuleType::AI_CREATURES_SPEED_PLUS_2))
+		{
+			const auto * heroOwner = cb->getPlayerState(h->tempOwner);
+			const auto * mineOwner = tempOwner.isValidPlayer() ? cb->getPlayerState(tempOwner) : nullptr;
+			if(heroOwner && !heroOwner->isHuman() && mineOwner && mineOwner->isHuman()
+			   && cb->getDate(Date::DAY) <= 14)
+				return;
+		}
 	}
 
 	flagMine(gameEvents, h->tempOwner);
@@ -416,6 +432,9 @@ void CGMonolith::onHeroVisit(IGameEventCallback & gameEvents, const CGHeroInstan
 
 void CGMonolith::teleportDialogAnswered(IGameEventCallback & gameEvents, const CGHeroInstance *hero, ui32 answer, TTeleportExitsList exits) const
 {
+	if (cb && cb->gameState().currentDailyEvent == EDailyEventType::PORTALS_CLOSED)
+		return;
+
 	int3 dPos;
 	auto randomExit = getRandomExit(gameEvents, hero);
 	auto realExits = getAllExits(true);
@@ -598,6 +617,9 @@ void CGWhirlpool::onHeroVisit(IGameEventCallback & gameEvents, const CGHeroInsta
 
 void CGWhirlpool::teleportDialogAnswered(IGameEventCallback & gameEvents, const CGHeroInstance *hero, ui32 answer, TTeleportExitsList exits) const
 {
+	if (cb && cb->gameState().currentDailyEvent == EDailyEventType::PORTALS_CLOSED)
+		return;
+
 	int3 dPos;
 	auto realExits = getAllExits();
 	if(exits.empty() && realExits.empty())

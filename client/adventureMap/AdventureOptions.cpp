@@ -57,9 +57,9 @@ AdventureOptions::AdventureOptions()
 	abandonStage->setTextOverlay("ABANDON", EFonts::FONT_SMALL, Colors::WHITE);
 	abandonStage->addCallback(std::bind(&AdventureOptions::onAbandonStage, this));
 
-	autoAdventure = std::make_shared<CButton>(Point(78, 313), AnimationPath::builtin("IOK6432.DEF"), CButton::tooltip(), [&](){ close(); });
-	autoAdventure->setTextOverlay("AUTO", EFonts::FONT_SMALL, Colors::WHITE);
-	autoAdventure->addCallback(std::bind(&AdventureOptions::onAutoAdventure, this));
+	useTicket = std::make_shared<CButton>(Point(78, 313), AnimationPath::builtin("IOK6432.DEF"), CButton::tooltip(), [&](){ close(); });
+	useTicket->setTextOverlay("TICKET", EFonts::FONT_SMALL, Colors::WHITE);
+	useTicket->addCallback(std::bind(&AdventureOptions::onUseCompletionTicket, this));
 
 	completeStageDev = std::make_shared<CButton>(Point(146, 313), AnimationPath::builtin("IOK6432.DEF"), CButton::tooltip(), [&](){ close(); });
 	completeStageDev->setTextOverlay("DEV WIN", EFonts::FONT_SMALL, Colors::WHITE);
@@ -71,14 +71,22 @@ AdventureOptions::AdventureOptions()
 	if(!isRoguelike)
 	{
 		abandonStage->block(true);
-		autoAdventure->block(true);
+		useTicket->block(true);
 		completeStageDev->block(true);
 	}
-	else if(startInfo->campState->currentScenario()
-		&& CampaignState::isBossStage(*startInfo->campState->currentScenario()))
+	else
 	{
-		autoAdventure->block(true);
-		autoAdventure->disable();
+		const int diff = std::clamp(static_cast<int>(startInfo->difficulty), 0, 4);
+		const int winChance = startInfo->campState->getAutoAdventureWinChance(diff);
+		bool blockTicket = !startInfo->campState->hasRoguelikeTickets()
+			|| (startInfo->campState->currentScenario()
+				&& CampaignState::isBossStage(*startInfo->campState->currentScenario()))
+			|| winChance < 20;
+		if(blockTicket)
+		{
+			useTicket->block(true);
+			useTicket->disable();
+		}
 	}
 
 	exit = std::make_shared<CButton>(Point(214, 313), AnimationPath::builtin("IOK6432.DEF"), CButton::tooltip(), std::bind(&AdventureOptions::close, this), EShortcut::GLOBAL_RETURN);
@@ -108,27 +116,21 @@ void AdventureOptions::onAbandonStage()
 	);
 }
 
-void AdventureOptions::onAutoAdventure()
+void AdventureOptions::onUseCompletionTicket()
 {
-	static const std::array<std::string, 5> diffNames = {"Pawn", "Knight", "Rook", "Queen", "King"};
-
 	const auto * startInfo = GAME->interface()->cb->getStartInfo();
-	const int diff = std::clamp(static_cast<int>(startInfo->difficulty), 0, 4);
-	const int livesNow = startInfo->campState ? startInfo->campState->getRoguelikeLives() : 0;
-	const int winChance = startInfo->campState ? startInfo->campState->getAutoAdventureWinChance(diff) : 0;
+	const int ticketsNow = startInfo->campState ? startInfo->campState->getRoguelikeTickets() : 0;
 
 	std::string msg =
-		"Auto Adventure\n\n"
-		"Difficulty: " + diffNames[diff] + "\n"
-		"Win probability: " + std::to_string(winChance) + "%\n"
-		"Lives remaining: " + std::to_string(livesNow) + "\n\n"
+		"Use 1 completion ticket to instantly win this stage?\n\n"
+		"Tickets remaining: " + std::to_string(ticketsNow) + " / 2\n\n"
 		"Proceed?";
 
 	GAME->interface()->showYesNoDialog(
 		msg,
 		[]()
 		{
-			GAME->server().sendAutoAdventureInGame();
+			GAME->server().sendUseCompletionTicket();
 		},
 		0
 	);

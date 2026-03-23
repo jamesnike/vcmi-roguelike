@@ -278,22 +278,61 @@ void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyCampaignAction(LobbyCampaignAc
 			const int winChance = (handler.si && handler.si->campState)
 				? handler.si->campState->getAutoAdventureWinChance(diff) : 0;
 
-			std::string msg =
-				"Auto Adventure: failed! (win chance was " + std::to_string(winChance) + "%)\n\n"
-				"OK = Play this stage manually (no life spent)\n"
-				"Cancel = Abandon (1 life spent, restart stage)";
+			const bool hasTickets = handler.si && handler.si->campState
+				&& handler.si->campState->hasRoguelikeTickets();
+			const bool isBoss = handler.si && handler.si->campState
+				&& handler.si->campState->currentScenario()
+				&& CampaignState::isBossStage(*handler.si->campState->currentScenario());
+			const bool canUseTicket = hasTickets && !isBoss && winChance >= 20;
+
+			const int ticketsNow = (handler.si && handler.si->campState)
+				? handler.si->campState->getRoguelikeTickets() : 0;
 
 			CInfoWindow::TButtonsInfo buttons;
-			buttons.emplace_back(AnimationPath::builtin("IOKAY.DEF"), CFunctionList<void()>());
-			buttons.emplace_back(AnimationPath::builtin("ICANCEL.DEF"), CFunctionList<void()>());
-			auto dialog = std::make_shared<CInfoWindow>(msg, PlayerColor(1), CInfoWindow::TCompsInfo(), buttons);
-			dialog->buttons[0]->addCallback([](){
-				GAME->server().sendStartGame(false, false);
-			});
-			dialog->buttons[1]->addCallback([](){
-				GAME->server().sendAutoAdventure({}, false, true);
-			});
-			ENGINE->windows().pushWindow(dialog);
+
+			if(canUseTicket)
+			{
+				std::string msg =
+					"Auto Adventure: failed! (win chance was " + std::to_string(winChance) + "%)\n\n"
+					"1) Play this stage manually (no life spent)\n"
+					"2) Use Completion Ticket to auto-win (" + std::to_string(ticketsNow) + "/2 remaining)\n"
+					"3) Abandon (1 life spent, restart stage)";
+
+				buttons.emplace_back(AnimationPath::builtin("IOKAY.DEF"), CFunctionList<void()>());
+				buttons.emplace_back(AnimationPath::builtin("IOKAY.DEF"), CFunctionList<void()>());
+				buttons.emplace_back(AnimationPath::builtin("ICANCEL.DEF"), CFunctionList<void()>());
+				auto dialog = std::make_shared<CInfoWindow>(msg, PlayerColor(1), CInfoWindow::TCompsInfo(), buttons);
+				dialog->buttons[0]->setTextOverlay("MANUAL", EFonts::FONT_SMALL, Colors::WHITE);
+				dialog->buttons[0]->addCallback([](){
+					GAME->server().sendStartGame(false, false);
+				});
+				dialog->buttons[1]->setTextOverlay("TICKET", EFonts::FONT_SMALL, Colors::WHITE);
+				dialog->buttons[1]->addCallback([](){
+					GAME->server().sendUseCompletionTicketLobby();
+				});
+				dialog->buttons[2]->addCallback([](){
+					GAME->server().sendAutoAdventure({}, false, true);
+				});
+				ENGINE->windows().pushWindow(dialog);
+			}
+			else
+			{
+				std::string msg =
+					"Auto Adventure: failed! (win chance was " + std::to_string(winChance) + "%)\n\n"
+					"OK = Play this stage manually (no life spent)\n"
+					"Cancel = Abandon (1 life spent, restart stage)";
+
+				buttons.emplace_back(AnimationPath::builtin("IOKAY.DEF"), CFunctionList<void()>());
+				buttons.emplace_back(AnimationPath::builtin("ICANCEL.DEF"), CFunctionList<void()>());
+				auto dialog = std::make_shared<CInfoWindow>(msg, PlayerColor(1), CInfoWindow::TCompsInfo(), buttons);
+				dialog->buttons[0]->addCallback([](){
+					GAME->server().sendStartGame(false, false);
+				});
+				dialog->buttons[1]->addCallback([](){
+					GAME->server().sendAutoAdventure({}, false, true);
+				});
+				ENGINE->windows().pushWindow(dialog);
+			}
 			return;
 		}
 
@@ -336,6 +375,63 @@ void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyCampaignAction(LobbyCampaignAc
 				{});
 		}
 	}
+
+	if(pack.action == LobbyCampaignAction::EAction::USE_COMPLETION_TICKET_LOBBY)
+	{
+		if(pack.autoAdventureWon)
+		{
+			if(auto lobby = ENGINE->windows().topWindow<CLobbyScreen>())
+			{
+				if(lobby->bonusSel)
+					lobby->bonusSel->updateAfterStateChange();
+			}
+
+			if(handler.si->campState && handler.si->campState->isCampaignFinished())
+			{
+				CInfoWindow::showInfoDialog("Completion Ticket: Victory!\nThe campaign is complete!", {});
+			}
+			else
+			{
+				CInfoWindow::showInfoDialog("Completion Ticket: Victory!\nAdvancing to the next stage.", {});
+			}
+		}
+	}
+
+	if(pack.action == LobbyCampaignAction::EAction::PROMOTE_STAGE_RULE)
+	{
+		if(handler.si && handler.si->campState && handler.si->campState->isRoguelikeCampaign())
+		{
+			auto * campState = handler.si->campState.get();
+			if(!campState->isStageRulePromotionDone())
+			{
+				if(pack.promoteRuleIndex < 0)
+				{
+					campState->skipStageRulePromotion();
+				}
+				else
+				{
+					auto lastScen = campState->lastScenario();
+					if(lastScen.has_value())
+					{
+						const auto & prevRules = campState->getRawStageRules(*lastScen);
+						if(pack.promoteRuleIndex < static_cast<int>(prevRules.size()))
+						{
+							auto rule = prevRules[pack.promoteRuleIndex];
+							campState->promoteStageRule(rule);
+							if(pack.promoteRuleTierChoice >= 0)
+								campState->setPromotedRuleTierChoice(rule, pack.promoteRuleTierChoice);
+						}
+					}
+				}
+			}
+
+			if(auto lobby = ENGINE->windows().topWindow<CLobbyScreen>())
+			{
+				if(lobby->bonusSel)
+					lobby->bonusSel->updateAfterStateChange();
+			}
+		}
+	}
 }
 
 void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyPrepareStartGame(LobbyPrepareStartGame & pack)
@@ -345,6 +441,13 @@ void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyPrepareStartGame(LobbyPrepareS
 
 void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyStartGame(LobbyStartGame & pack)
 {
+	if(pack.initializedStartInfo && pack.initializedStartInfo->campState && pack.initializedStartInfo->campState->isRoguelikeCampaign())
+	{
+		logGlobal->info("[PromoteTrace] visitLobbyStartGame CLIENT: initializedSI promotedRules=%d builtInRule=%d",
+			static_cast<int>(pack.initializedStartInfo->campState->getPromotedStageRules().size()),
+			pack.initializedStartInfo->campState->getBuiltInRule().has_value() ? 1 : 0);
+	}
+
 	handler.setState(EClientState::STARTING);
 	if(handler.si->mode != EStartMode::LOAD_GAME)
 	{
@@ -376,8 +479,34 @@ void ApplyOnLobbyScreenNetPackVisitor::visitLobbyLoadProgress(LobbyLoadProgress 
 	}
 }
 
+void ApplyOnLobbyHandlerNetPackVisitor::visitLobbySetCampaign(LobbySetCampaign & pack)
+{
+	if(!pack.ourCampaign)
+		return;
+
+	handler.si->campState = pack.ourCampaign;
+	handler.si->mode = EStartMode::CAMPAIGN;
+	handler.si->mapname = pack.ourCampaign->getFilename();
+	handler.setState(EClientState::LOBBY_CAMPAIGN);
+
+	if(pack.ourCampaign->isRoguelikeCampaign())
+	{
+		logGlobal->info("[PromoteTrace] visitLobbySetCampaign CLIENT: promotedRules=%d stageRulePromotionDone=%d builtInRule=%d",
+			static_cast<int>(pack.ourCampaign->getPromotedStageRules().size()),
+			pack.ourCampaign->isStageRulePromotionDone() ? 1 : 0,
+			pack.ourCampaign->getBuiltInRule().has_value() ? 1 : 0);
+	}
+}
+
 void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyUpdateState(LobbyUpdateState & pack)
 {
+	if(pack.state.si && pack.state.si->campState && pack.state.si->campState->isRoguelikeCampaign())
+	{
+		logGlobal->info("[PromoteTrace] visitLobbyUpdateState: promotedRules=%d stageRulePromotionDone=%d",
+			static_cast<int>(pack.state.si->campState->getPromotedStageRules().size()),
+			pack.state.si->campState->isStageRulePromotionDone() ? 1 : 0);
+	}
+
 	pack.hostChanged = pack.state.hostClientId != handler.hostClientId;
 	static_cast<LobbyState &>(handler) = pack.state;
 	if(handler.mapToStart && handler.mi)

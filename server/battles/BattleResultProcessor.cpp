@@ -255,6 +255,32 @@ void BattleResultProcessor::endBattle(const CBattleInfoCallback & battle)
 	if(heroDefender)
 		battleResult->exp[BattleSide::DEFENDER] = heroDefender->calculateXp(battleResult->exp[BattleSide::DEFENDER]);
 
+	// Rules 17-18: Neutral creature exp bonus (perm only)
+	{
+		const auto * si = gameHandler->gameState().getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign()
+		   && battleResult->winner != BattleSide::NONE)
+		{
+			bool isVsNeutral = false;
+			auto loserSide = battle.otherSide(battleResult->winner);
+			auto loserPlayer = battle.sideToPlayer(loserSide);
+			if(!loserPlayer.isValidPlayer())
+				isVsNeutral = true;
+
+			if(isVsNeutral)
+			{
+				int multiplier = 100;
+				if(si->campState->hasPromotedStageRule(RoguelikeStageRuleType::NEUTRAL_CREATURES_EMPOWERED))
+					multiplier = 170;
+				else if(si->campState->hasPromotedStageRule(RoguelikeStageRuleType::NEUTRAL_CREATURE_TIER_UPGRADE))
+					multiplier = 150;
+
+				if(multiplier > 100)
+					battleResult->exp[battleResult->winner] = battleResult->exp[battleResult->winner] * multiplier / 100;
+			}
+		}
+	}
+
 	auto battleQuery = std::dynamic_pointer_cast<CBattleQuery>(gameHandler->queries->topQuery(battle.sideToPlayer(BattleSide::ATTACKER)));
 	if(!battleQuery)
 		battleQuery = std::dynamic_pointer_cast<CBattleQuery>(gameHandler->queries->topQuery(battle.sideToPlayer(BattleSide::DEFENDER)));
@@ -420,6 +446,7 @@ void BattleResultProcessor::endBattleConfirm(const CBattleInfoCallback & battle)
 
 	bool hasFatigueTripled = false;
 	bool hasAIFatigueReduced = false;
+	bool hasAIMovementIncreased = false;
 	const auto * campState = gameHandler->gameState().getStartInfo()->campState.get();
 	if(campState && campState->isRoguelikeCampaign())
 	{
@@ -430,6 +457,8 @@ void BattleResultProcessor::endBattleConfirm(const CBattleInfoCallback & battle)
 				RoguelikeStageRuleType::HERO_FATIGUE_TRIPLED) != rules.end();
 			hasAIFatigueReduced = std::find(rules.begin(), rules.end(),
 				RoguelikeStageRuleType::AI_FATIGUE_REDUCED) != rules.end();
+			hasAIMovementIncreased = campState->hasPromotedStageRule(
+				RoguelikeStageRuleType::AI_MOVEMENT_INCREASED);
 		}
 	}
 
@@ -438,27 +467,33 @@ void BattleResultProcessor::endBattleConfirm(const CBattleInfoCallback & battle)
 
 	{
 		const int baseFatiguePercent = isNeutralBattle ? -10 : -15;
-		auto applyFatigue = [this, hasFatigueTripled, hasAIFatigueReduced, baseFatiguePercent, isNeutralBattle](const CGHeroInstance * hero) {
+		auto applyFatigue = [this, hasFatigueTripled, hasAIFatigueReduced, hasAIMovementIncreased, baseFatiguePercent, isNeutralBattle](const CGHeroInstance * hero) {
 			if (!hero)
 				return;
 			const auto * ps = gameHandler->gameInfo().getPlayerState(hero->getOwner());
 			bool isAI = ps && !ps->isHuman();
 
-			int fatiguePercent = baseFatiguePercent;
+			int fatiguePercent = std::abs(baseFatiguePercent);
 			if(hasFatigueTripled)
-				fatiguePercent = baseFatiguePercent * 3;
+				fatiguePercent = std::abs(baseFatiguePercent) * 3;
 			if(isAI && hasAIFatigueReduced)
-				fatiguePercent = isNeutralBattle ? -5 : -10;
+				fatiguePercent = isNeutralBattle ? 5 : 10;
+			if(isAI && hasAIMovementIncreased)
+				fatiguePercent = isNeutralBattle ? 14 : 20;
 			for (auto skill : {PrimarySkill::ATTACK, PrimarySkill::DEFENSE,
 			                   PrimarySkill::SPELL_POWER, PrimarySkill::KNOWLEDGE})
 			{
+				int currentVal = hero->getPrimSkillLevel(skill);
+				int reduction = currentVal * fatiguePercent / 100;
+				if (reduction == 0)
+					continue;
 				GiveBonus gb(GiveBonus::ETarget::OBJECT);
 				gb.id = hero->id;
 				gb.bonus = Bonus(BonusDuration::ONE_DAY, BonusType::PRIMARY_SKILL,
-				                 BonusSource::OTHER, fatiguePercent,
+				                 BonusSource::OTHER, -reduction,
 				                 BonusSourceID(),
 				                 BonusSubtypeID(skill),
-				                 BonusValueType::PERCENT_TO_ALL);
+				                 BonusValueType::ADDITIVE_VALUE);
 				gameHandler->giveHeroBonus(&gb);
 			}
 		};

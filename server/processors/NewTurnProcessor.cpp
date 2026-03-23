@@ -36,6 +36,10 @@
 #include "../../lib/networkPacks/StackLocation.h"
 #include "../../lib/pathfinder/TurnInfo.h"
 #include "../../lib/texts/CGeneralTextHandler.h"
+#include "../../lib/bonuses/BonusCustomTypes.h"
+#include "../../lib/CRandomGenerator.h"
+#include "../queries/QueriesProcessor.h"
+#include "../queries/CQuery.h"
 
 #include <vstd/RNG.h>
 
@@ -344,7 +348,7 @@ ResourceSet NewTurnProcessor::generatePlayerIncome(PlayerColor playerID, bool ne
 			}
 		}
 
-		int goldPct = 0, woodOrePct = 0;
+		int goldPct = 20, woodOrePct = 50; // default: 2% gold, 5% resource income
 
 		auto collectBonus = [&](const CampaignBonus & b)
 		{
@@ -375,6 +379,20 @@ ResourceSet NewTurnProcessor::generatePlayerIncome(PlayerColor playerID, bool ne
 				else
 					woodOrePct *= 2;
 			}
+		}
+
+		// Built-in rule: AUTO_CAPTURE_ZONE_MINES — inherent resource_income bonus +30
+		if(state.isHuman()
+			&& campState->hasBuiltInRule(RoguelikeBuiltInRuleType::AUTO_CAPTURE_ZONE_MINES))
+		{
+			woodOrePct += 300;
+		}
+
+		// Stage rule: GOLD_ZERO_CITYHALL_NO_CAPITOL — gold_income bonus +10% (perm only)
+		if(state.isHuman()
+			&& campState->hasPromotedStageRule(RoguelikeStageRuleType::GOLD_ZERO_CITYHALL_NO_CAPITOL))
+		{
+			goldPct += 100;
 		}
 
 		if(goldPct > 0 || woodOrePct > 0)
@@ -434,14 +452,6 @@ ResourceSet NewTurnProcessor::generatePlayerIncome(PlayerColor playerID, bool ne
 		}
 	}
 
-	// Built-in rule: AUTO_CAPTURE_ZONE_MINES — +60% all resource income
-	if(state.isHuman() && campState && campState->isRoguelikeCampaign()
-		&& campState->hasBuiltInRule(RoguelikeBuiltInRuleType::AUTO_CAPTURE_ZONE_MINES))
-	{
-		for(auto resType : LIBRARY->resourceTypeHandler->getAllObjects())
-			incomeHandicapped[resType] = incomeHandicapped[resType] * 160 / 100;
-	}
-
 	// Stage rule: halve income using Bresenham-style distribution so fractional
 	// amounts accumulate correctly (e.g. 1 wood/day → 1 wood every 2 days).
 	if(campState && campState->isRoguelikeCampaign())
@@ -450,17 +460,25 @@ ResourceSet NewTurnProcessor::generatePlayerIncome(PlayerColor playerID, bool ne
 		if(scen2.has_value())
 		{
 			const auto & rules = campState->getStageRules(*scen2);
-			bool halveGold = std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::GOLD_INCOME_HALVED) != rules.end();
+			bool reduceGold = std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::GOLD_INCOME_HALVED) != rules.end();
 			bool halveResources = std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::RESOURCE_INCOME_HALVED) != rules.end();
-			if(halveGold || halveResources)
+
+			if(reduceGold)
+			{
+				const int64_t day  = gameHandler->gameState().getDate(Date::DAY);
+				const int64_t prev = day - 1;
+				const int64_t base = incomeHandicapped[EGameResID::GOLD];
+				if(base > 0)
+					incomeHandicapped[EGameResID::GOLD] = (day * base * 60) / 100 - (prev * base * 60) / 100;
+			}
+
+			if(halveResources)
 			{
 				const int64_t day  = gameHandler->gameState().getDate(Date::DAY);
 				const int64_t prev = day - 1;
 				for(auto resType : LIBRARY->resourceTypeHandler->getAllObjects())
 				{
-					if(resType == EGameResID::GOLD && !halveGold)
-						continue;
-					if(resType != EGameResID::GOLD && !halveResources)
+					if(resType == EGameResID::GOLD)
 						continue;
 					const int64_t base = incomeHandicapped[resType];
 					if(base <= 0)
@@ -468,6 +486,30 @@ ResourceSet NewTurnProcessor::generatePlayerIncome(PlayerColor playerID, bool ne
 					int64_t halved = (day * base) / 2 - (prev * base) / 2;
 					incomeHandicapped[resType] = halved;
 				}
+			}
+		}
+	}
+
+	// Stage rule positive effects: income bonuses
+	if(campState && campState->isRoguelikeCampaign())
+	{
+		const auto scen2b = campState->currentScenario();
+		if(scen2b.has_value())
+		{
+			// Rule 28: STARTING_RESOURCE_ZEROED → resource income +10% (perm only)
+			if(state.isHuman() && campState->hasPromotedStageRule(RoguelikeStageRuleType::STARTING_RESOURCE_ZEROED))
+			{
+				for(auto resType : LIBRARY->resourceTypeHandler->getAllObjects())
+					incomeHandicapped[resType] = incomeHandicapped[resType] * 110 / 100;
+			}
+
+			// Rule 29: GOLD_ZERO_CITYHALL_NO_CAPITOL → gold_income bonus +10% (perm only)
+			// (handled above via goldPct)
+
+			// Rule 42: AI_DOUBLE_ARMY → AI gold income -30% (perm only)
+			if(!state.isHuman() && campState->hasPromotedStageRule(RoguelikeStageRuleType::AI_DOUBLE_ARMY))
+			{
+				incomeHandicapped[EGameResID::GOLD] = incomeHandicapped[EGameResID::GOLD] * 70 / 100;
 			}
 		}
 	}
@@ -602,7 +644,7 @@ SetAvailableCreatures NewTurnProcessor::generateTownGrowth(const CGTownInstance 
 					if(campState2->hasBuiltInRule(RoguelikeBuiltInRuleType::TOWN_COUNT_GROWTH_SCALING))
 					{
 						int townCount = static_cast<int>(ps2->getTowns().size());
-						int growthPct = 60 + townCount * 40; // -40% base + 40% per town
+						int growthPct = 60 + (townCount - 1) * 40; // 1 town = 60% (-40%), each extra town +40%
 						creatureGrowth = creatureGrowth * growthPct / 100;
 					}
 
@@ -889,6 +931,9 @@ std::vector<SetMana> NewTurnProcessor::updateHeroesManaPoints()
 		}
 	}
 
+	const bool aiManaRegen30 = campState && campState->isRoguelikeCampaign()
+		&& campState->hasPromotedStageRule(RoguelikeStageRuleType::SPELL_POWER_CAP_2);
+
 	for (const auto & elem : gameHandler->gameState().players)
 	{
 		for (const CGHeroInstance *h : elem.second.getHeroes())
@@ -897,6 +942,12 @@ std::vector<SetMana> NewTurnProcessor::updateHeroesManaPoints()
 
 			if(aiFullManaRegen && !elem.second.isHuman())
 				newMana = std::max(newMana, h->manaLimit());
+
+			if(aiManaRegen30 && !elem.second.isHuman())
+			{
+				int32_t manaBonus = h->manaLimit() * 30 / 100;
+				newMana = std::min(newMana + manaBonus, h->manaLimit());
+			}
 
 			if(manaRegenHalved && newMana > h->mana)
 			{
@@ -954,13 +1005,28 @@ std::vector<SetMovePoints> NewTurnProcessor::updateHeroesMovementPoints()
 				{
 					const auto & stRules = startInfo->campState->getStageRules(*scen);
 					if(std::find(stRules.begin(), stRules.end(), RoguelikeStageRuleType::MOVEMENT_CAP_2500) != stRules.end())
-						newMovementPoints = std::min(newMovementPoints, 2500);
+						newMovementPoints = std::min(newMovementPoints, 3000);
 				}
 			}
 
 			// Roguelike: AI heroes get +100 movement points per turn.
 			if (isRoguelike && !elem.second.isHuman())
 				newMovementPoints += 100;
+
+			// Rule 56: AI_FATIGUE_REDUCED → AI daily movement -100 (perm only)
+			if(isRoguelike && !elem.second.isHuman()
+			   && startInfo->campState->hasPromotedStageRule(RoguelikeStageRuleType::AI_FATIGUE_REDUCED))
+			{
+				newMovementPoints = std::max(0, newMovementPoints - 100);
+			}
+
+			// Rule 46: AI_INCOME_DOUBLED → AI movement capped at 1000 in week 1 (perm only)
+			if(isRoguelike && !elem.second.isHuman()
+			   && gameHandler->gameState().getDate(Date::DAY) <= 7
+			   && startInfo->campState->hasPromotedStageRule(RoguelikeStageRuleType::AI_INCOME_DOUBLED))
+			{
+				newMovementPoints = std::min(newMovementPoints, 1000);
+			}
 
 			if (newMovementPoints != h->movementPointsRemaining())
 				result.emplace_back(h->id, newMovementPoints);
@@ -1061,6 +1127,22 @@ NewTurn NewTurnProcessor::generateNewTurnPack()
 			n.newWeekNotification = createInfoWindow(n.specialWeek, n.creatureid, newMonth, additionalGrowth);
 	}
 
+	if (!firstTurn)
+	{
+		n.dailyEvent = pickDailyEvent(n.day, n.dailyEventParam);
+		if (n.dailyEvent != EDailyEventType::NONE)
+		{
+		bool interactiveFW = isFirstWeekEvent(n.dailyEvent)
+			&& n.dailyEvent != EDailyEventType::FW_GOLD_BONUS
+			&& n.dailyEvent != EDailyEventType::FW_FREE_BUILDING
+			&& n.dailyEvent != EDailyEventType::FW_FREE_TIER5_DWELLING
+			&& n.dailyEvent != EDailyEventType::FW_HIGH_TIER_BOUNTY;
+
+			if (!interactiveFW)
+				n.dailyEventNotification = createDailyEventInfoWindow(n.dailyEvent, n.dailyEventParam);
+		}
+	}
+
 	return n;
 }
 
@@ -1093,6 +1175,9 @@ void NewTurnProcessor::onNewTurn()
 					if (b.getType() == CampaignBonusType::MONDAY_GOLD_RESERVE)
 						totalPct += b.getValue<CampaignBonusMondayGoldReserve>().percent;
 
+			logGlobal->info("MONDAY_GOLD_RESERVE check: day=%d totalPct=%d usedCount=%d",
+				gameHandler->gameState().day, totalPct, gameHandler->gs->roguelikeMondayGoldUsedCount);
+
 			if (totalPct > 0)
 			{
 				for (const auto & [color, playerState] : gameHandler->gameState().players)
@@ -1102,6 +1187,10 @@ void NewTurnProcessor::onNewTurn()
 
 					const int townCount = static_cast<int>(playerState.getTowns().size());
 					int32_t & usedCount = gameHandler->gs->roguelikeMondayGoldUsedCount;
+
+					logGlobal->info("MONDAY_GOLD_RESERVE: player %d, townCount=%d, usedCount=%d, gold=%d",
+						color.getNum(), townCount, usedCount,
+						static_cast<int>(playerState.resources[EGameResID::GOLD]));
 
 					if (usedCount < townCount)
 					{
@@ -1159,5 +1248,1219 @@ void NewTurnProcessor::onNewTurn()
 		gameHandler->spawnWanderingMonsters(n.creatureid);
 	}
 
+	// Check first-week challenge payouts on the scheduled reward day
+	checkFirstWeekChallengeRewards(n.day);
+
+	// Daily event effects (after sendAndApply so they override everything)
+	if (n.dailyEvent != EDailyEventType::NONE)
+	{
+		if (isFirstWeekEvent(n.dailyEvent))
+		{
+			applyFirstWeekEventNonInteractive(n.dailyEvent);
+
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				if (playerState.isHuman())
+					applyFirstWeekEventInteractive(n.dailyEvent, color);
+			}
+		}
+		else
+		{
+			applyDailyEventBonuses(n.dailyEvent, n.dailyEventParam);
+			applyDailyEventImmediate(n.dailyEvent, n.dailyEventParam, n);
+		}
+	}
+
+	// Rule 59: AI_DAILY_EXPERIENCE → AI heroes gain 500 XP daily
+	{
+		const auto * si = gameHandler->gameState().getStartInfo();
+		const auto & campState = si ? si->campState : nullptr;
+		if(campState && campState->isRoguelikeCampaign())
+		{
+			auto scen = campState->currentScenario();
+			if(scen)
+			{
+				const auto & stRules = campState->getStageRules(*scen);
+				if(std::find(stRules.begin(), stRules.end(), RoguelikeStageRuleType::AI_DAILY_EXPERIENCE) != stRules.end())
+				{
+					for(const auto & [color, playerState] : gameHandler->gameState().players)
+					{
+						if(playerState.isHuman())
+							continue;
+						for(const auto * hero : playerState.getHeroes())
+							gameHandler->giveExperience(hero, 500);
+					}
+				}
+			}
+		}
+	}
+
 	logGlobal->trace("Info about turn %d has been sent!", n.day);
+}
+
+EDailyEventType NewTurnProcessor::pickDailyEvent(int32_t day, int32_t & outParam)
+{
+	outParam = 0;
+
+	const auto * si = gameHandler->gameState().getStartInfo();
+	const auto & campState = si ? si->campState : nullptr;
+	if (!campState || !campState->isRoguelikeCampaign())
+	{
+		logGlobal->info("pickDailyEvent: skipped (not roguelike campaign). campState=%p", campState.get());
+		return EDailyEventType::NONE;
+	}
+
+	const auto scen = campState->currentScenario();
+	if (!scen)
+	{
+		logGlobal->info("pickDailyEvent: skipped (no current scenario)");
+		return EDailyEventType::NONE;
+	}
+
+	int32_t stageSeed = campState->getOrCreateStageSeed(*scen);
+	CRandomGenerator rng(stageSeed ^ (day * 0x9E3779B9));
+
+	int probability = gameHandler->gameInfo().getSettings().getInteger(EGameSettings::DAILY_EVENTS_PROBABILITY);
+	int roll = rng.nextInt(1, 100);
+	logGlobal->info("pickDailyEvent: day=%d, stageSeed=%d, probability=%d, roll=%d", day, stageSeed, probability, roll);
+
+	bool isEarlyGame = (day <= 5);
+	if (isEarlyGame)
+	{
+		if (gameHandler->gs->firstWeekEventCount >= 2)
+			return EDailyEventType::NONE;
+
+		bool mustFire = (day == 5 && gameHandler->gs->firstWeekEventCount == 0);
+		if (roll > probability && !mustFire)
+			return EDailyEventType::NONE;
+
+		constexpr int fwFirst = static_cast<int>(EDailyEventType::FW_AI_CEASEFIRE);
+		constexpr int fwLast  = static_cast<int>(EDailyEventType::FW_LEAN_TO_VISIT);
+		constexpr int fwCount = fwLast - fwFirst + 1;
+		int pick = rng.nextInt(0, fwCount - 1);
+		auto event = static_cast<EDailyEventType>(fwFirst + pick);
+
+		gameHandler->gs->firstWeekEventCount++;
+		logGlobal->info("pickDailyEvent: FIRST-WEEK EVENT PICKED! type=%d (count=%d/2)", static_cast<int>(event), gameHandler->gs->firstWeekEventCount);
+		return event;
+	}
+
+	if (roll > probability)
+		return EDailyEventType::NONE;
+
+	constexpr int normalFirst = 1;
+	constexpr int normalLast  = static_cast<int>(EDailyEventType::CREATURE_HP_BOOST);
+	int pick = rng.nextInt(normalFirst, normalLast);
+	auto event = static_cast<EDailyEventType>(pick);
+
+	if (event == EDailyEventType::FREE_TIER_RECRUITMENT)
+		outParam = rng.nextInt(1, 7);
+
+	logGlobal->info("pickDailyEvent: EVENT PICKED! type=%d, param=%d", static_cast<int>(event), outParam);
+	return event;
+}
+
+void NewTurnProcessor::applyDailyEventBonuses(EDailyEventType event, int32_t param)
+{
+	switch (event)
+	{
+		case EDailyEventType::TERRAIN_PENALTY_DOUBLED:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				for (const auto * h : playerState.getHeroes())
+				{
+					GiveBonus gb(GiveBonus::ETarget::OBJECT);
+					gb.id = h->id;
+					gb.bonus = Bonus(BonusDuration::ONE_DAY, BonusType::ROUGH_TERRAIN_DISCOUNT, BonusSource::OTHER, -25, BonusSourceID());
+					gameHandler->sendAndApply(gb);
+				}
+			}
+			break;
+		}
+		case EDailyEventType::GRAVITY_COLLAPSE:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				for (const auto * h : playerState.getHeroes())
+				{
+					GiveBonus gb(GiveBonus::ETarget::OBJECT);
+					gb.id = h->id;
+					gb.bonus = Bonus(BonusDuration::ONE_DAY, BonusType::FLYING, BonusSource::OTHER, 0, BonusSourceID());
+					gameHandler->sendAndApply(gb);
+				}
+			}
+			break;
+		}
+		case EDailyEventType::ATK_DEF_RANDOMIZED:
+		{
+			const auto * si = gameHandler->gameState().getStartInfo();
+			const auto & campState = si ? si->campState : nullptr;
+			const auto scen = campState ? campState->currentScenario() : std::optional<CampaignScenarioID>{};
+			int32_t stageSeed = (campState && scen) ? campState->getOrCreateStageSeed(*scen) : 0;
+
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				for (const auto * h : playerState.getHeroes())
+				{
+					CRandomGenerator heroRng(stageSeed ^ (gameHandler->gameState().day * 0x9E3779B9) ^ h->id.getNum());
+					int newAtk = heroRng.nextInt(1, 10);
+					int newDef = heroRng.nextInt(1, 10);
+					int atkDelta = newAtk - h->getPrimSkillLevel(PrimarySkill::ATTACK);
+					int defDelta = newDef - h->getPrimSkillLevel(PrimarySkill::DEFENSE);
+
+					if (atkDelta != 0)
+					{
+						GiveBonus gb(GiveBonus::ETarget::OBJECT);
+						gb.id = h->id;
+						gb.bonus = Bonus(BonusDuration::ONE_DAY, BonusType::PRIMARY_SKILL, BonusSource::OTHER, atkDelta, BonusSourceID());
+						gb.bonus.subtype = BonusSubtypeID(PrimarySkill::ATTACK);
+						gameHandler->sendAndApply(gb);
+					}
+					if (defDelta != 0)
+					{
+						GiveBonus gb(GiveBonus::ETarget::OBJECT);
+						gb.id = h->id;
+						gb.bonus = Bonus(BonusDuration::ONE_DAY, BonusType::PRIMARY_SKILL, BonusSource::OTHER, defDelta, BonusSourceID());
+						gb.bonus.subtype = BonusSubtypeID(PrimarySkill::DEFENSE);
+						gameHandler->sendAndApply(gb);
+					}
+				}
+			}
+			break;
+		}
+		case EDailyEventType::SPEED_RANDOMIZED:
+			// Speed randomization effect -- the gs.currentDailyEvent flag is already set.
+			// Battle speed is effectively randomized per the day via flag check.
+			break;
+		case EDailyEventType::BLOOD_MOON:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				for (const auto * h : playerState.getHeroes())
+				{
+				GiveBonus gb(GiveBonus::ETarget::OBJECT);
+				gb.id = h->id;
+				gb.bonus = Bonus(BonusDuration::ONE_DAY, BonusType::CREATURE_DAMAGE, BonusSource::OTHER, 100, BonusSourceID());
+				gb.bonus.subtype = BonusSubtypeID(BonusCustomSubtype::creatureDamageBoth);
+				gb.bonus.valType = BonusValueType::PERCENT_TO_ALL;
+				gameHandler->sendAndApply(gb);
+				}
+			}
+			break;
+		}
+		case EDailyEventType::SILENCE:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				for (const auto * h : playerState.getHeroes())
+				{
+					GiveBonus gb(GiveBonus::ETarget::OBJECT);
+					gb.id = h->id;
+					gb.bonus = Bonus(BonusDuration::ONE_DAY, BonusType::BLOCK_ALL_MAGIC, BonusSource::OTHER, 0, BonusSourceID());
+					gameHandler->sendAndApply(gb);
+				}
+			}
+			break;
+		}
+		case EDailyEventType::MIRROR_OF_FATE:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				for (const auto * h : playerState.getHeroes())
+				{
+					int atk = h->getPrimSkillLevel(PrimarySkill::ATTACK);
+					int def = h->getPrimSkillLevel(PrimarySkill::DEFENSE);
+					int sp = h->getPrimSkillLevel(PrimarySkill::SPELL_POWER);
+					int kn = h->getPrimSkillLevel(PrimarySkill::KNOWLEDGE);
+
+					int atkDelta = def - atk;
+					int defDelta = atk - def;
+					int spDelta = kn - sp;
+					int knDelta = sp - kn;
+
+					auto sendBonus = [&](PrimarySkill skill, int delta) {
+						if (delta == 0) return;
+						GiveBonus gb(GiveBonus::ETarget::OBJECT);
+						gb.id = h->id;
+						gb.bonus = Bonus(BonusDuration::ONE_DAY, BonusType::PRIMARY_SKILL, BonusSource::OTHER, delta, BonusSourceID());
+						gb.bonus.subtype = BonusSubtypeID(skill);
+						gameHandler->sendAndApply(gb);
+					};
+					sendBonus(PrimarySkill::ATTACK, atkDelta);
+					sendBonus(PrimarySkill::DEFENSE, defDelta);
+					sendBonus(PrimarySkill::SPELL_POWER, spDelta);
+					sendBonus(PrimarySkill::KNOWLEDGE, knDelta);
+				}
+			}
+			break;
+		}
+		case EDailyEventType::SPELL_TARGET_CHAOS:
+			// Spell target chaos is handled via gs.currentDailyEvent flag check.
+			// The flag is already set by visitNewTurn. Battle spell resolution checks this flag.
+			break;
+		case EDailyEventType::CREATURE_HP_BOOST:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				for (const auto * h : playerState.getHeroes())
+				{
+					GiveBonus gb(GiveBonus::ETarget::OBJECT);
+					gb.id = h->id;
+					gb.bonus = Bonus(BonusDuration::ONE_DAY, BonusType::STACK_HEALTH, BonusSource::OTHER, 50, BonusSourceID());
+					gb.bonus.valType = BonusValueType::PERCENT_TO_ALL;
+					gameHandler->sendAndApply(gb);
+				}
+			}
+			break;
+		}
+		default:
+			return;
+	}
+}
+
+void NewTurnProcessor::applyDailyEventImmediate(EDailyEventType event, int32_t param, const NewTurn & n)
+{
+	switch (event)
+	{
+		case EDailyEventType::HEROES_LOSE_MOVEMENT:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+				for (const auto * h : playerState.getHeroes())
+					gameHandler->setMovePoints(h->id, 0);
+			break;
+		}
+		case EDailyEventType::MARATHON_DAY:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+				for (const auto * h : playerState.getHeroes())
+					gameHandler->setMovePoints(h->id, 4000);
+			break;
+		}
+		case EDailyEventType::MOVEMENT_LOTTERY:
+		{
+			const auto * si = gameHandler->gameState().getStartInfo();
+			const auto & campState = si ? si->campState : nullptr;
+			const auto scen = campState ? campState->currentScenario() : std::optional<CampaignScenarioID>{};
+			int32_t stageSeed = (campState && scen) ? campState->getOrCreateStageSeed(*scen) : 0;
+			CRandomGenerator rng(stageSeed ^ (gameHandler->gameState().day * 0x9E3779B9) ^ 0x4C4F5454);
+
+			std::vector<const CGHeroInstance *> allHeroes;
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+				for (const auto * h : playerState.getHeroes())
+					allHeroes.push_back(h);
+
+			for (size_t i = allHeroes.size(); i > 1; --i)
+				std::swap(allHeroes[i - 1], allHeroes[rng.nextInt(0, static_cast<int>(i) - 1)]);
+
+			size_t half = allHeroes.size() / 2;
+			for (size_t i = 0; i < allHeroes.size(); ++i)
+			{
+				if (i < half)
+					gameHandler->setMovePoints(allHeroes[i]->id, 0);
+				else
+					gameHandler->setMovePoints(allHeroes[i]->id, allHeroes[i]->movementPointsRemaining() * 2);
+			}
+			break;
+		}
+		case EDailyEventType::MANA_STORM:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+				for (const auto * h : playerState.getHeroes())
+					gameHandler->setManaPoints(h->id, 0);
+			break;
+		}
+		case EDailyEventType::GOLD_SET_10000:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				SetResources sr;
+				sr.player = color;
+				sr.mode = ChangeValueMode::ABSOLUTE;
+				sr.res = playerState.resources;
+				sr.res[EGameResID::GOLD] = 10000;
+				gameHandler->sendAndApply(sr);
+			}
+			break;
+		}
+		case EDailyEventType::TAX_DAY:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				SetResources sr;
+				sr.player = color;
+				sr.mode = ChangeValueMode::ABSOLUTE;
+				sr.res = playerState.resources;
+				sr.res[EGameResID::GOLD] = playerState.resources[EGameResID::GOLD] / 2;
+				gameHandler->sendAndApply(sr);
+			}
+			break;
+		}
+		case EDailyEventType::ALL_RESOURCES_PLUS_4:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				ResourceSet bonus;
+				for (GameResID resID : LIBRARY->resourceTypeHandler->getAllObjects())
+					bonus[resID] = 4;
+				gameHandler->giveResources(color, bonus);
+			}
+			break;
+		}
+		case EDailyEventType::WEALTH_REDISTRIBUTION:
+		{
+			int64_t totalGold = 0;
+			int playerCount = 0;
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				totalGold += playerState.resources[EGameResID::GOLD];
+				++playerCount;
+			}
+			if (playerCount > 0)
+			{
+				int64_t share = totalGold / playerCount;
+				for (const auto & [color, playerState] : gameHandler->gameState().players)
+				{
+					SetResources sr;
+					sr.player = color;
+					sr.mode = ChangeValueMode::ABSOLUTE;
+					sr.res = playerState.resources;
+					sr.res[EGameResID::GOLD] = static_cast<int>(share);
+					gameHandler->sendAndApply(sr);
+				}
+			}
+			break;
+		}
+		case EDailyEventType::TREASURE_RAIN:
+		{
+			for (const auto & [color, income] : n.playerIncome)
+				gameHandler->giveResources(color, income);
+			break;
+		}
+		case EDailyEventType::GOLD_PLUS_50_PERCENT:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				int bonus = static_cast<int>(playerState.resources[EGameResID::GOLD]) / 2;
+				if (bonus > 0)
+					gameHandler->giveResource(color, EGameResID::GOLD, bonus);
+			}
+			break;
+		}
+		case EDailyEventType::PLAGUE_DAY:
+		{
+			for (const auto & townID : gameHandler->gameState().getMap().getAllTowns())
+			{
+				const auto * t = gameHandler->gameState().getTown(townID);
+				SetAvailableCreatures sac;
+				sac.tid = t->id;
+				sac.creatures = t->creatures;
+				for (auto & slot : sac.creatures)
+				{
+					if (!slot.second.empty())
+						slot.first = slot.first / 2;
+				}
+				gameHandler->sendAndApply(sac);
+			}
+			break;
+		}
+		case EDailyEventType::CREATURE_POOL_SURGE:
+		{
+			for (const auto & townID : gameHandler->gameState().getMap().getAllTowns())
+			{
+				const auto * t = gameHandler->gameState().getTown(townID);
+				SetAvailableCreatures sac;
+				sac.tid = t->id;
+				sac.creatures = t->creatures;
+				for (auto & slot : sac.creatures)
+				{
+					if (!slot.second.empty())
+						slot.first = slot.first * 3 / 2;
+				}
+				gameHandler->sendAndApply(sac);
+			}
+			break;
+		}
+		case EDailyEventType::ANGELIC_INVASION:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				CreatureID creatureToAdd = playerState.isHuman() ? CreatureID(12) : CreatureID(68);
+				for (const auto * h : playerState.getHeroes())
+				{
+					auto freeSlot = h->getFreeSlot();
+					if (freeSlot.validSlot())
+						gameHandler->insertNewStack(StackLocation(h->id, freeSlot), creatureToAdd.toCreature(), 2);
+				}
+			}
+			break;
+		}
+		case EDailyEventType::MINES_RESET:
+		{
+			for (const auto & obj : gameHandler->gameState().getMap().getObjects())
+			{
+				if (!obj || !obj->asOwnable())
+					continue;
+				if (obj->ID == Obj::MINE || obj->ID == Obj::ABANDONED_MINE)
+				{
+					if (obj->getOwner().isValidPlayer())
+						gameHandler->setOwner(obj, PlayerColor::NEUTRAL);
+				}
+			}
+			break;
+		}
+		case EDailyEventType::HERO_TELEPORT:
+		{
+			const auto * si = gameHandler->gameState().getStartInfo();
+			const auto & campState = si ? si->campState : nullptr;
+			const auto scen = campState ? campState->currentScenario() : std::optional<CampaignScenarioID>{};
+			int32_t stageSeed = (campState && scen) ? campState->getOrCreateStageSeed(*scen) : 0;
+			CRandomGenerator rng(stageSeed ^ (gameHandler->gameState().day * 0x9E3779B9) ^ 0x54454C45);
+
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				auto heroes = playerState.getHeroes();
+				if (heroes.empty()) continue;
+				int idx = rng.nextInt(0, static_cast<int>(heroes.size()) - 1);
+				const auto * hero = heroes[idx];
+
+				int mapW = gameHandler->gameState().getMap().width;
+				int mapH = gameHandler->gameState().getMap().height;
+				for (int attempt = 0; attempt < 100; ++attempt)
+				{
+					int3 pos(rng.nextInt(0, mapW - 1), rng.nextInt(0, mapH - 1), 0);
+					if (gameHandler->gameState().isInTheMap(pos))
+					{
+						const auto * tile = gameHandler->gameState().getTile(pos);
+						if (tile && !tile->blocked() && !tile->isWater())
+						{
+							gameHandler->moveHero(hero->id, hero->convertFromVisitablePos(pos), EMovementMode::DIMENSION_DOOR);
+							break;
+						}
+					}
+				}
+			}
+			break;
+		}
+		case EDailyEventType::CHESTS_TO_ARTIFACTS:
+		{
+			auto allObjects = gameHandler->gameState().getMap().getObjects();
+			std::vector<int3> chestPositions;
+			for (const auto * obj : allObjects)
+			{
+				if (!obj) continue;
+				if (obj->ID == Obj::TREASURE_CHEST)
+					chestPositions.push_back(obj->visitablePos());
+			}
+
+			for (const auto * obj : allObjects)
+			{
+				if (!obj) continue;
+				if (obj->ID == Obj::TREASURE_CHEST)
+					gameHandler->removeObject(obj, PlayerColor::NEUTRAL);
+			}
+
+			int converted = 0;
+			for (const auto & pos : chestPositions)
+			{
+				ArtifactID artID = gameHandler->randomizer->rollArtifact();
+				auto artObj = gameHandler->createNewObject(pos, Obj::ARTIFACT, artID);
+				gameHandler->newObject(artObj, PlayerColor::NEUTRAL);
+				++converted;
+				logGlobal->info("CHESTS_TO_ARTIFACTS: placed artifact %d at %s", artID.getNum(), pos.toString());
+			}
+			logGlobal->info("CHESTS_TO_ARTIFACTS: converted %d treasure chests into random artifacts", converted);
+			break;
+		}
+		case EDailyEventType::TIER4_MONSTER_SURGE:
+		{
+			const auto * si = gameHandler->gameState().getStartInfo();
+			const auto & campState = si ? si->campState : nullptr;
+			const auto scen = campState ? campState->currentScenario() : std::optional<CampaignScenarioID>{};
+			int32_t stageSeed = (campState && scen) ? campState->getOrCreateStageSeed(*scen) : 0;
+			CRandomGenerator rng(stageSeed ^ (gameHandler->gameState().day * 0x9E3779B9) ^ 0x4D4F4E53);
+
+			std::vector<CreatureID> t4Creatures;
+			for (const auto & creature : LIBRARY->creh->objects)
+			{
+				if (!creature || creature->special)
+					continue;
+				if (creature->getLevel() == 4)
+					t4Creatures.push_back(creature->getId());
+			}
+
+			if (t4Creatures.empty())
+				break;
+
+			int mapW = gameHandler->gameState().getMap().width;
+			int mapH = gameHandler->gameState().getMap().height;
+			int spawned = 0;
+			constexpr int spawnAttempts = 30;
+
+			for (int attempt = 0; attempt < spawnAttempts; ++attempt)
+			{
+				int3 pos(rng.nextInt(1, mapW - 2), rng.nextInt(1, mapH - 2), 0);
+				if (!gameHandler->gameState().isInTheMap(pos))
+					continue;
+				const auto * tile = gameHandler->gameState().getTile(pos);
+				if (!tile || tile->blocked() || tile->isWater() || tile->visitable())
+					continue;
+
+				auto cre = t4Creatures[rng.nextInt(0, static_cast<int>(t4Creatures.size()) - 1)];
+				int count = rng.nextInt(5, 15);
+
+				gameHandler->createWanderingMonster(pos, cre, count);
+				++spawned;
+			}
+			logGlobal->info("TIER4_MONSTER_SURGE: spawned %d T4 monster groups on the map", spawned);
+			break;
+		}
+		case EDailyEventType::EARTHQUAKE:
+		{
+			const auto * si = gameHandler->gameState().getStartInfo();
+			const auto & campState = si ? si->campState : nullptr;
+			const auto scen = campState ? campState->currentScenario() : std::optional<CampaignScenarioID>{};
+			int32_t stageSeed = (campState && scen) ? campState->getOrCreateStageSeed(*scen) : 0;
+			CRandomGenerator rng(stageSeed ^ (gameHandler->gameState().day * 0x9E3779B9) ^ 0x45515541);
+
+			int mapW = gameHandler->gameState().getMap().width;
+			int mapH = gameHandler->gameState().getMap().height;
+			int centerX = rng.nextInt(mapW / 4, mapW * 3 / 4);
+			int centerY = rng.nextInt(mapH / 4, mapH * 3 / 4);
+			int radius = rng.nextInt(8, 15);
+			logGlobal->info("EARTHQUAKE: center=(%d,%d), radius=%d", centerX, centerY, radius);
+
+			int monstersRemoved = 0;
+			int minesReset = 0;
+			auto allObjects = gameHandler->gameState().getMap().getObjects();
+			for (const auto * obj : allObjects)
+			{
+				if (!obj) continue;
+				int dx = obj->visitablePos().x - centerX;
+				int dy = obj->visitablePos().y - centerY;
+				if (dx * dx + dy * dy > radius * radius)
+					continue;
+
+				if (obj->ID == Obj::MONSTER && obj->getOwner() == PlayerColor::NEUTRAL)
+				{
+					gameHandler->removeObject(obj, PlayerColor::NEUTRAL);
+					++monstersRemoved;
+				}
+				else if ((obj->ID == Obj::MINE || obj->ID == Obj::ABANDONED_MINE) && obj->getOwner().isValidPlayer())
+				{
+					gameHandler->setOwner(obj, PlayerColor::NEUTRAL);
+					++minesReset;
+				}
+			}
+
+			for (const auto & townID : gameHandler->gameState().getMap().getAllTowns())
+			{
+				const auto * t = gameHandler->gameState().getTown(townID);
+				if (!t) continue;
+				int dx = t->visitablePos().x - centerX;
+				int dy = t->visitablePos().y - centerY;
+				if (dx * dx + dy * dy > radius * radius)
+					continue;
+
+				auto buildings = t->getBuildings();
+				int destroyed = 0;
+				for (const auto & bldg : buildings)
+				{
+					if (destroyed >= 2)
+						break;
+					if (bldg == BuildingID::VILLAGE_HALL || bldg == BuildingID::FORT)
+						continue;
+					if (rng.nextInt(1, 100) <= 40)
+					{
+						gameHandler->razeStructure(t->id, bldg);
+						logGlobal->info("EARTHQUAKE: destroyed building %d in town %s", bldg.getNum(), t->getNameTranslated());
+						++destroyed;
+					}
+				}
+			}
+			logGlobal->info("EARTHQUAKE: removed %d monsters, reset %d mines", monstersRemoved, minesReset);
+			break;
+		}
+		default:
+			return;
+	}
+}
+
+InfoWindow NewTurnProcessor::createDailyEventInfoWindow(EDailyEventType event, int32_t param)
+{
+	InfoWindow iw;
+	iw.type = EInfoWindowMode::MODAL;
+
+	switch (event)
+	{
+		case EDailyEventType::HEROES_LOSE_MOVEMENT:
+			iw.text.appendRawString("Daily Event: Paralysis Fog\n\nA mysterious fog has paralyzed all heroes. Every hero's movement points have been set to 0. No hero can move today.");
+			break;
+		case EDailyEventType::MARATHON_DAY:
+			iw.text.appendRawString("Daily Event: Asha's Tailwind\n\nThe winds of Asha blow at everyone's back. All heroes now have 4,000 movement points, regardless of their normal limit.");
+			break;
+		case EDailyEventType::TERRAIN_PENALTY_DOUBLED:
+			iw.text.appendRawString("Daily Event: Crumbling Roads\n\nRoads have deteriorated across the land. All terrain movement penalties are doubled today -- rough terrain costs twice as many movement points.");
+			break;
+		case EDailyEventType::MANA_STORM:
+			iw.text.appendRawString("Daily Event: Mana Storm\n\nA violent mana storm has swept the world, draining all magical energy! Every hero's mana has been set to 0.");
+			break;
+		case EDailyEventType::ATK_DEF_RANDOMIZED:
+			iw.text.appendRawString("Daily Event: Chaos Scramble\n\nChaos magic has scrambled every warrior's strength! Each hero's Attack and Defense have been set to random values between 1 and 10. These values last until end of day.");
+			break;
+		case EDailyEventType::MIRROR_OF_FATE:
+			iw.text.appendRawString("Daily Event: Mirror of Fate\n\nThe Mirror of Fate has shattered! For every hero:\n- Attack and Defense are swapped\n- Spell Power and Knowledge are swapped\n\nThese changes last until end of day.");
+			break;
+		case EDailyEventType::MOVEMENT_LOTTERY:
+			iw.text.appendRawString("Daily Event: Wheel of Fortune\n\nThe Wheel of Fortune has spun! Half of the heroes have been immobilized, while the other half surge with double energy! Effects last until end of day.");
+			break;
+		case EDailyEventType::SPEED_RANDOMIZED:
+			iw.text.appendRawString("Daily Event: Temporal Distortion\n\nA temporal anomaly has scrambled all creatures' combat speeds! Every creature stack now moves at a random speed between 2 and 15. Lasts until end of day.");
+			break;
+		case EDailyEventType::BLOOD_MOON:
+			iw.text.appendRawString("Daily Event: Blood Moon\n\nA blood moon has risen. ALL physical damage dealt in combat is doubled today -- this affects both sides in every battle.");
+			break;
+		case EDailyEventType::GRAVITY_COLLAPSE:
+			iw.text.appendRawString("Daily Event: Gravity Collapse\n\nGravity has weakened across the world. All creatures gain the ability to fly in combat today -- no unit is blocked by obstacles or walls.");
+			break;
+		case EDailyEventType::SILENCE:
+			iw.text.appendRawString("Daily Event: Arcane Silence\n\nAn arcane silence blankets the world. No hero may cast any spell in combat today. Creature abilities are unaffected.");
+			break;
+		case EDailyEventType::SPELL_TARGET_CHAOS:
+			iw.text.appendRawString("Daily Event: Wild Magic Surge\n\nWild magic is distorting spellcasting! Every spell cast in combat has a 50% chance to hit the wrong side. This lasts until end of day.");
+			break;
+		case EDailyEventType::GOLD_SET_10000:
+			iw.text.appendRawString("Daily Event: Royal Decree\n\nThe Council has decreed a treasury reset. Every player's gold has been set to exactly 10,000 -- no more, no less.");
+			break;
+		case EDailyEventType::TAX_DAY:
+			iw.text.appendRawString("Daily Event: Tax Collection\n\nThe Tax Collector has arrived. Every player has lost 50% of their gold.");
+			break;
+		case EDailyEventType::ALL_RESOURCES_PLUS_4:
+			iw.text.appendRawString("Daily Event: Trade Caravan\n\nA generous trade caravan has arrived! Every player receives +4 of every resource type.");
+			break;
+		case EDailyEventType::WEALTH_REDISTRIBUTION:
+			iw.text.appendRawString("Daily Event: Wealth Redistribution\n\nThe Council of Kings has pooled all gold and divided it equally among all players!");
+			break;
+		case EDailyEventType::TREASURE_RAIN:
+			iw.text.appendRawString("Daily Event: Bountiful Earth\n\nThe earth reveals hidden riches! All resource income has been doubled today.");
+			break;
+		case EDailyEventType::GOLD_PLUS_50_PERCENT:
+			iw.text.appendRawString("Daily Event: Golden Harvest\n\nA prosperous wind blows across the land! Every player's gold reserves have grown by 50%.");
+			break;
+		case EDailyEventType::PLAGUE_DAY:
+			iw.text.appendRawString("Daily Event: Plague\n\nPlague sweeps the land! The available creature pool in every town has been halved.");
+			break;
+		case EDailyEventType::FREE_TIER_RECRUITMENT:
+			iw.text.appendRawString("Daily Event: Guild Discount\n\nThe guilds offer a special deal! All Tier " + std::to_string(param) + " creatures can be recruited for FREE today. Other tiers are unaffected.");
+			break;
+		case EDailyEventType::RECRUITMENT_BAN:
+			iw.text.appendRawString("Daily Event: Sacred Truce\n\nA sacred truce has been declared. No creatures may be recruited from any town today. Recruitment will resume tomorrow.");
+			break;
+		case EDailyEventType::FREE_BUILDING:
+			iw.text.appendRawString("Daily Event: Master Builders\n\nMaster builders volunteer their services! The FIRST building you construct today is free. Additional buildings cost normal price.");
+			break;
+		case EDailyEventType::WALLS_NO_DAMAGE:
+			iw.text.appendRawString("Daily Event: Siege Strike\n\nAll siege engineers have gone on strike! Arrow towers and keeps deal 0 damage in all siege battles today.");
+			break;
+		case EDailyEventType::CREATURE_POOL_SURGE:
+			iw.text.appendRawString("Daily Event: Creature Surge\n\nA wave of new recruits arrives! All unrecruited creature pools in every town have grown by 50%.");
+			break;
+		case EDailyEventType::ANGELIC_INVASION:
+			iw.text.appendRawString("Daily Event: Celestial & Necrotic Summons\n\nThe heavens and the abyss answer the call!\n- Every human player's hero gains 2 Angels (if a free army slot is available)\n- Every AI hero gains 2 Bone Dragons (if a free army slot is available)");
+			break;
+		case EDailyEventType::DIPLOMACY_DAY:
+			iw.text.appendRawString("Daily Event: Day of Peace\n\nA spirit of absolute peace descends upon the land. ALL neutral creature groups will join any hero who approaches them -- for free, no combat required.");
+			break;
+		case EDailyEventType::HERO_TELEPORT:
+			iw.text.appendRawString("Daily Event: Dimensional Rift\n\nA dimensional rift has torn through reality! One random hero from each player has been teleported to a random location on the map.");
+			break;
+		case EDailyEventType::CHESTS_TO_ARTIFACTS:
+			iw.text.appendRawString("Daily Event: Treasure Transmutation\n\nAncient magic has transformed all treasure chests on the map into random artifacts!");
+			break;
+		case EDailyEventType::TIER4_MONSTER_SURGE:
+			iw.text.appendRawString("Daily Event: Monster Surge\n\nThe earth splits open and hordes of Tier 4 monsters emerge at random locations across the map! Beware when exploring!");
+			break;
+		case EDailyEventType::EARTHQUAKE:
+			iw.text.appendRawString("Daily Event: Earthquake!\n\nA massive earthquake has struck a region of the map! Neutral monster groups have been destroyed, resource mines have lost their owners, and town buildings have been damaged.");
+			break;
+		case EDailyEventType::PORTALS_CLOSED:
+			iw.text.appendRawString("Daily Event: Portal Shutdown\n\nAll magical transportation has failed! Monolith teleporters, Subterranean Gates, and Whirlpools are non-functional today. They will resume working tomorrow.");
+			break;
+		case EDailyEventType::MINES_RESET:
+			iw.text.appendRawString("Daily Event: Mine Rebellion\n\nWorkers across the land have abandoned their posts! All resource mines have lost their owners and are now neutral. Every player must reclaim their mines.");
+			break;
+		case EDailyEventType::ROADBLOCKS:
+			iw.text.appendRawString("Daily Event: Roadblocks\n\nMagical barriers have appeared across the land! Many paths are blocked by impassable obstacles today. Heroes will have to find alternative routes. The barriers will vanish tomorrow.");
+			break;
+		case EDailyEventType::CREATURE_HP_BOOST:
+			iw.text.appendRawString("Daily Event: Vitality Surge\n\nA wave of life energy sweeps across the world! ALL creatures gain +50% hit points in combat today -- this affects both sides in every battle.");
+			break;
+		case EDailyEventType::FW_AI_CEASEFIRE:
+			iw.text.appendRawString("First Week Event: Peace Offering\n\nA mysterious envoy offers to negotiate a ceasefire with the AI warlords. Pay 3,000 gold and all AI players will be forbidden from attacking your heroes and towns for 8 days.");
+			break;
+		case EDailyEventType::FW_WANDERING_MERCHANT:
+			iw.text.appendRawString("First Week Event: Wandering Merchant\n\nA traveling merchant has arrived at your camp! Pay 2,000 gold and he will supply you with 2 units of every resource.");
+			break;
+		case EDailyEventType::FW_NO_COMBAT_CHALLENGE:
+			iw.text.appendRawString("First Week Event: Pacifist's Wager\n\nAn ancient spirit proposes a challenge: if you initiate NO combat (including against neutral monsters) for the next 4 days, you will receive 5,000 gold. But if you fail, you lose 2,000 gold!");
+			break;
+		case EDailyEventType::FW_NO_MINES_CHALLENGE:
+			iw.text.appendRawString("First Week Event: Prospector's Gamble\n\nA dwarven prospector offers a deal: if you capture NO mines for the next 4 days, he will deliver 5 of every resource. Do you accept?");
+			break;
+		case EDailyEventType::FW_GOLD_BONUS:
+			iw.text.appendRawString("First Week Event: Royal Subsidy\n\nThe royal treasury has issued emergency funds to all factions! Every player receives 2,000 gold.");
+			break;
+		case EDailyEventType::FW_FREE_BUILDING:
+			iw.text.appendRawString("First Week Event: Master Builders\n\nA guild of master builders offers their services! Each player's first town receives one random unbuilt building for free.");
+			break;
+		case EDailyEventType::FW_PORTAL_PEACE:
+			iw.text.appendRawString("First Week Event: Portal Warding\n\nAn archmage offers to seal the portals against AI intrusion. Pay 5,000 gold and no AI player will be able to use monoliths or subterranean gates for 1 week.");
+			break;
+		case EDailyEventType::FW_MINE_PROTECTION:
+			iw.text.appendRawString("First Week Event: Mine Protection Pact\n\nThe miners' union offers protection. Surrender all your Wood and Ore, and no AI player will be able to capture your mines for 1 week.");
+			break;
+		case EDailyEventType::FW_CHARITY_GIFT:
+			iw.text.appendRawString("First Week Event: Benefactor's Gift\n\nA mysterious benefactor appears and offers aid to those in need. Pay 1,000 gold and receive +2 of every resource you have none of, and +2 to every primary skill your hero lacks.");
+			break;
+		case EDailyEventType::FW_FREE_TIER5_DWELLING:
+			iw.text.appendRawString("First Week Event: Master Architects\n\nA guild of master architects has arrived! Every town now has a Tier 5 creature dwelling built for free.");
+			break;
+		case EDailyEventType::FW_HIGH_TIER_BOUNTY:
+			iw.text.appendRawString("First Week Event: Elite Tribute\n\nThe realm pays tribute to elite warriors! For each Tier 5-7 creature in your hero's army, you receive 1 unit of a random resource (Wood, Ore, or Rare).");
+			break;
+		case EDailyEventType::FW_LEAN_TO_VISIT:
+			iw.text.appendRawString("First Week Event: Roadside Shelter\n\nYour heroes stumble upon a lean-to shelter. While resting inside, they lose all movement for today, but discover a cache of resources left by a previous traveler.");
+			break;
+		default:
+			iw.text.appendRawString("A Daily Event has occurred!");
+			break;
+	}
+
+	return iw;
+}
+
+bool NewTurnProcessor::isFirstWeekEvent(EDailyEventType event) const
+{
+	int e = static_cast<int>(event);
+	return e >= static_cast<int>(EDailyEventType::FW_AI_CEASEFIRE)
+		&& e <= static_cast<int>(EDailyEventType::FW_LEAN_TO_VISIT);
+}
+
+void NewTurnProcessor::applyFirstWeekEventNonInteractive(EDailyEventType event)
+{
+	switch (event)
+	{
+		case EDailyEventType::FW_GOLD_BONUS:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				gameHandler->giveResource(color, EGameResID::GOLD, 2000);
+			}
+			logGlobal->info("FW_GOLD_BONUS: all players received 2000 gold");
+			break;
+		}
+		case EDailyEventType::FW_FREE_BUILDING:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				auto towns = playerState.getTowns();
+				if (towns.empty()) continue;
+				const auto * town = towns.front();
+
+				std::vector<BuildingID> buildable;
+				for (const auto & [bid, building] : town->getTown()->buildings)
+				{
+					if (town->hasBuilt(bid)) continue;
+					auto state = gameHandler->gameState().canBuildStructure(town, bid);
+					if (state == EBuildingState::ALLOWED || state == EBuildingState::NO_RESOURCES || state == EBuildingState::CANT_BUILD_TODAY)
+						buildable.push_back(bid);
+				}
+				if (buildable.empty()) continue;
+
+				const auto * si = gameHandler->gameState().getStartInfo();
+				const auto & campState = si ? si->campState : nullptr;
+				const auto scen = campState ? campState->currentScenario() : std::optional<CampaignScenarioID>{};
+				int32_t stageSeed = (campState && scen) ? campState->getOrCreateStageSeed(*scen) : 0;
+				CRandomGenerator rng(stageSeed ^ (gameHandler->gameState().day * 0x9E3779B9) ^ color.getNum());
+
+				int idx = rng.nextInt(0, static_cast<int>(buildable.size()) - 1);
+				BuildingID chosen = buildable[idx];
+				gameHandler->buildStructure(town->id, chosen, true);
+				logGlobal->info("FW_FREE_BUILDING: player %d got free building %d in town %s",
+					color.getNum(), chosen.getNum(), town->getNameTranslated());
+			}
+			break;
+		}
+		case EDailyEventType::FW_FREE_TIER5_DWELLING:
+		{
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				for (const auto * town : playerState.getTowns())
+				{
+					if (town->hasBuilt(BuildingID::DWELL_LVL_5))
+						continue;
+					gameHandler->buildStructure(town->id, BuildingID::DWELL_LVL_5, true);
+					logGlobal->info("FW_FREE_TIER5_DWELLING: player %d got free Tier 5 dwelling in town %s",
+						color.getNum(), town->getNameTranslated());
+				}
+			}
+			break;
+		}
+		case EDailyEventType::FW_HIGH_TIER_BOUNTY:
+		{
+			static const std::array<EGameResID, 6> RESOURCE_POOL = {
+				EGameResID::WOOD, EGameResID::ORE,
+				EGameResID::MERCURY, EGameResID::SULFUR,
+				EGameResID::CRYSTAL, EGameResID::GEMS
+			};
+
+			const auto * si = gameHandler->gameState().getStartInfo();
+			const auto & campState = si ? si->campState : nullptr;
+			const auto scen = campState ? campState->currentScenario() : std::optional<CampaignScenarioID>{};
+			int32_t stageSeed = (campState && scen) ? campState->getOrCreateStageSeed(*scen) : 0;
+			CRandomGenerator rng(stageSeed ^ (gameHandler->gameState().day * 0x9E3779B9) ^ 0xB0017700);
+
+			for (const auto & [color, playerState] : gameHandler->gameState().players)
+			{
+				ResourceSet bonus;
+				for (const auto * hero : playerState.getHeroes())
+				{
+					for (const auto & [slot, stack] : hero->Slots())
+					{
+						int tier = stack->getLevel();
+						if (tier < 5 || tier > 7)
+							continue;
+						int count = stack->getCount();
+						for (int i = 0; i < count; ++i)
+						{
+							auto res = RESOURCE_POOL[rng.nextInt(0, 5)];
+							bonus[GameResID(res)] += 1;
+						}
+					}
+				}
+				if (bonus.nonZero())
+				{
+					gameHandler->giveResources(color, bonus);
+					logGlobal->info("FW_HIGH_TIER_BOUNTY: player %d received resources from high-tier creatures",
+						color.getNum());
+				}
+			}
+			break;
+		}
+		default:
+			break;
+	}
+}
+
+void NewTurnProcessor::applyFirstWeekEventInteractive(EDailyEventType event, PlayerColor player)
+{
+	const auto & playerState = gameHandler->gameState().players.at(player);
+
+	auto sendDeal = [&](const std::string & text, std::function<void(std::optional<int32_t>)> callback)
+	{
+		BlockingDialog bd(true, false);
+		bd.player = player;
+		bd.text.appendRawString(text);
+
+		auto query = std::make_shared<CGenericQuery>(gameHandler, player, std::move(callback));
+		bd.queryID = query->queryID;
+		gameHandler->queries->addQuery(query);
+		gameHandler->sendAndApply(bd);
+	};
+
+	switch (event)
+	{
+		case EDailyEventType::FW_AI_CEASEFIRE:
+		{
+			sendDeal("A mysterious envoy offers a ceasefire.\n\nPay up to 3,000 gold to forbid all AI players from attacking your heroes and towns for 8 days.\n\nDo you accept?",
+				[this, player](std::optional<int32_t> reply)
+				{
+					if (!reply || *reply == 0) return;
+					const auto & ps = gameHandler->gameState().players.at(player);
+					int paid = std::min(static_cast<int>(ps.resources[EGameResID::GOLD]), 3000);
+					if (paid > 0)
+						gameHandler->giveResource(player, EGameResID::GOLD, -paid);
+					for (const auto & [aiColor, aiState] : gameHandler->gameState().players)
+					{
+						if (!aiState.isHuman())
+							gameHandler->giveResource(aiColor, EGameResID::GOLD, paid);
+					}
+					gameHandler->gs->aiCeaseFireUntilDay = gameHandler->gameState().day + 8;
+					logGlobal->info("FW_AI_CEASEFIRE: player %d paid %dg, ceasefire until day %d", player.getNum(), paid, gameHandler->gs->aiCeaseFireUntilDay);
+				});
+			break;
+		}
+		case EDailyEventType::FW_WANDERING_MERCHANT:
+		{
+			sendDeal("A wandering merchant offers his wares.\n\nPay up to 2,000 gold to receive 2 of every resource.\n\nDo you accept?",
+				[this, player](std::optional<int32_t> reply)
+				{
+					if (!reply || *reply == 0) return;
+					const auto & ps = gameHandler->gameState().players.at(player);
+					int paid = std::min(static_cast<int>(ps.resources[EGameResID::GOLD]), 2000);
+					if (paid > 0)
+						gameHandler->giveResource(player, EGameResID::GOLD, -paid);
+					for (GameResID i : LIBRARY->resourceTypeHandler->getAllObjects())
+					{
+						if (i != EGameResID::GOLD)
+							gameHandler->giveResource(player, i, 2);
+					}
+					logGlobal->info("FW_WANDERING_MERCHANT: player %d paid %dg, got +2 all resources", player.getNum(), paid);
+				});
+			break;
+		}
+		case EDailyEventType::FW_NO_COMBAT_CHALLENGE:
+		{
+			sendDeal("An ancient spirit proposes a challenge:\n\nIf you initiate NO combat (including against neutral monsters) for the next 4 days, you will receive 5,000 gold.\n\nWarning: if you accept but fail, you will lose 2,000 gold!\n\nDo you accept the challenge?",
+				[this, player](std::optional<int32_t> reply)
+				{
+					if (!reply || *reply == 0) return;
+					int32_t rewardDay = gameHandler->gameState().day + 5;
+					gameHandler->gs->noCombatChallengeRewardDay = rewardDay;
+					gameHandler->gs->noCombatChallengeViolated = false;
+					logGlobal->info("FW_NO_COMBAT_CHALLENGE: player %d accepted on day %d, reward on day %d",
+						player.getNum(), gameHandler->gameState().day, rewardDay);
+				});
+			break;
+		}
+		case EDailyEventType::FW_NO_MINES_CHALLENGE:
+		{
+			sendDeal("A dwarven prospector offers a deal:\n\nIf you capture NO mines for the next 4 days, he will deliver 5 of every resource.\n\nDo you accept?",
+				[this, player](std::optional<int32_t> reply)
+				{
+					if (!reply || *reply == 0) return;
+					int32_t rewardDay = gameHandler->gameState().day + 5;
+					gameHandler->gs->noMinesChallengeRewardDay = rewardDay;
+					gameHandler->gs->noMinesChallengeViolated = false;
+					logGlobal->info("FW_NO_MINES_CHALLENGE: player %d accepted on day %d, reward on day %d",
+						player.getNum(), gameHandler->gameState().day, rewardDay);
+				});
+			break;
+		}
+		case EDailyEventType::FW_PORTAL_PEACE:
+		{
+			sendDeal("An archmage offers to seal the portals.\n\nPay up to 5,000 gold and no AI player will be able to use monoliths or subterranean gates for 1 week.\n\nDo you accept?",
+				[this, player](std::optional<int32_t> reply)
+				{
+					if (!reply || *reply == 0) return;
+					const auto & ps = gameHandler->gameState().players.at(player);
+					int paid = std::min(static_cast<int>(ps.resources[EGameResID::GOLD]), 5000);
+					if (paid > 0)
+						gameHandler->giveResource(player, EGameResID::GOLD, -paid);
+					gameHandler->gs->aiPortalBanUntilDay = gameHandler->gameState().day + 7;
+					logGlobal->info("FW_PORTAL_PEACE: player %d paid %dg, portal ban until day %d", player.getNum(), paid, gameHandler->gs->aiPortalBanUntilDay);
+				});
+			break;
+		}
+		case EDailyEventType::FW_CHARITY_GIFT:
+		{
+			sendDeal("A mysterious benefactor appears.\n\nPay up to 1,000 gold and you will receive +2 of every resource you currently have none of, and +2 to every primary skill your strongest hero currently has at 0.\n\nDo you accept?",
+				[this, player](std::optional<int32_t> reply)
+				{
+					if (!reply || *reply == 0) return;
+					const auto & ps = gameHandler->gameState().players.at(player);
+					int paid = std::min(static_cast<int>(ps.resources[EGameResID::GOLD]), 1000);
+					if (paid > 0)
+						gameHandler->giveResource(player, EGameResID::GOLD, -paid);
+
+					for (GameResID i : LIBRARY->resourceTypeHandler->getAllObjects())
+					{
+						if (i == EGameResID::GOLD) continue;
+						if (ps.resources[i] == 0)
+							gameHandler->giveResource(player, i, 2);
+					}
+
+					auto heroes = ps.getHeroes();
+					if (!heroes.empty())
+					{
+						const auto * hero = heroes.front();
+						for (int s = 0; s < 4; ++s)
+						{
+							auto skill = static_cast<PrimarySkill>(s);
+							if (hero->getPrimSkillLevel(skill) == 0)
+								gameHandler->changePrimSkill(hero, skill, 2, ChangeValueMode::RELATIVE);
+						}
+					}
+
+					logGlobal->info("FW_CHARITY_GIFT: player %d paid 1000g, got +2 to zero resources and zero primary skills", player.getNum());
+				});
+			break;
+		}
+		case EDailyEventType::FW_MINE_PROTECTION:
+		{
+			const auto & ps = playerState;
+			int wood = static_cast<int>(ps.resources[EGameResID::WOOD]);
+			int ore  = static_cast<int>(ps.resources[EGameResID::ORE]);
+
+			std::string dealText = "The miners' union offers protection.\n\nSurrender all your Wood ("
+				+ std::to_string(wood) + ") and Ore (" + std::to_string(ore)
+				+ "), and no AI player will be able to capture your mines for 1 week.\n\nDo you accept?";
+
+			sendDeal(dealText,
+				[this, player](std::optional<int32_t> reply)
+				{
+					if (!reply || *reply == 0) return;
+					const auto & ps = gameHandler->gameState().players.at(player);
+					int wood = static_cast<int>(ps.resources[EGameResID::WOOD]);
+					int ore  = static_cast<int>(ps.resources[EGameResID::ORE]);
+					gameHandler->giveResource(player, EGameResID::WOOD, -wood);
+					gameHandler->giveResource(player, EGameResID::ORE, -ore);
+					gameHandler->gs->aiMineBanUntilDay = gameHandler->gameState().day + 7;
+					logGlobal->info("FW_MINE_PROTECTION: player %d gave %d wood + %d ore, mine ban until day %d",
+						player.getNum(), wood, ore, gameHandler->gs->aiMineBanUntilDay);
+				});
+			break;
+		}
+		case EDailyEventType::FW_LEAN_TO_VISIT:
+		{
+			auto heroes = playerState.getHeroes();
+			if (heroes.empty())
+				break;
+
+			sendDeal("Your heroes discover a roadside shelter.\n\nRest inside to lose all movement for today, but discover a cache of resources left by a previous traveler.\n\nDo you accept?",
+				[this, player](std::optional<int32_t> reply)
+				{
+					if (!reply || *reply == 0) return;
+
+					static const std::array<EGameResID, 6> LEAN_TO_RESOURCES = {
+						EGameResID::WOOD, EGameResID::ORE,
+						EGameResID::MERCURY, EGameResID::SULFUR,
+						EGameResID::CRYSTAL, EGameResID::GEMS
+					};
+
+					const auto * si = gameHandler->gameState().getStartInfo();
+					const auto & campState = si ? si->campState : nullptr;
+					const auto scen = campState ? campState->currentScenario() : std::optional<CampaignScenarioID>{};
+					int32_t stageSeed = (campState && scen) ? campState->getOrCreateStageSeed(*scen) : 0;
+					CRandomGenerator rng(stageSeed ^ (gameHandler->gameState().day * 0x9E3779B9) ^ 0x1EA70000);
+
+					const auto & ps = gameHandler->gameState().players.at(player);
+					for (const auto * h : ps.getHeroes())
+					{
+						int32_t current = h->movementPointsRemaining();
+						auto ti = h->getTurnInfo(0);
+						bool onLand = gameHandler->gameState().getMap().getTile(h->visitablePos()).isLand();
+						int32_t dailyBase = h->movementPointsLimitCached(onLand, ti.get());
+						int32_t afterDeduct = std::max(0, current - dailyBase);
+						logGlobal->info("FW_LEAN_TO_VISIT: hero %s movement %d - dailyBase %d = %d (accumulated only)",
+							h->getNameTranslated(), current, dailyBase, afterDeduct);
+						gameHandler->setMovePoints(h->id, afterDeduct);
+					}
+
+					auto res = LEAN_TO_RESOURCES[rng.nextInt(0, static_cast<int>(LEAN_TO_RESOURCES.size()) - 1)];
+					int amount = rng.nextInt(1, 5);
+					gameHandler->giveResource(player, res, amount);
+
+					// Pick the main hero (strongest by level), or random if none
+					const CGHeroInstance * targetHero = nullptr;
+					{
+						auto allHeroes = ps.getHeroes();
+						if (!allHeroes.empty())
+						{
+							targetHero = allHeroes[0];
+							for (const auto * h : allHeroes)
+							{
+								if (h->level > targetHero->level)
+									targetHero = h;
+							}
+						}
+					}
+
+					int expAmount = rng.nextInt(800, 1500);
+					static const std::array<PrimarySkill, 4> PRIMARY_SKILLS = {
+						PrimarySkill::ATTACK, PrimarySkill::DEFENSE,
+						PrimarySkill::SPELL_POWER, PrimarySkill::KNOWLEDGE
+					};
+					auto chosenSkill = PRIMARY_SKILLS[rng.nextInt(0, 3)];
+
+					if (targetHero)
+					{
+						gameHandler->giveExperience(targetHero, expAmount);
+						gameHandler->changePrimSkill(targetHero, chosenSkill, 1, ChangeValueMode::RELATIVE);
+					}
+
+					InfoWindow iw;
+					iw.type = EInfoWindowMode::MODAL;
+					iw.player = player;
+					iw.text.appendLocalString(EMetaText::ADVOB_TXT, 64);
+					iw.components.emplace_back(ComponentType::RESOURCE, GameResID(res), amount);
+					iw.components.emplace_back(ComponentType::EXPERIENCE, expAmount);
+					iw.components.emplace_back(ComponentType::PRIM_SKILL, chosenSkill, 1);
+					gameHandler->sendAndApply(iw);
+
+					logGlobal->info("FW_LEAN_TO_VISIT: player %d lost ALL movement, gained %d of resource %d, +%d exp, +1 %s to hero %s",
+						player.getNum(), amount, static_cast<int>(res), expAmount,
+						chosenSkill == PrimarySkill::ATTACK ? "ATK" :
+						chosenSkill == PrimarySkill::DEFENSE ? "DEF" :
+						chosenSkill == PrimarySkill::SPELL_POWER ? "SPL" : "KNW",
+						targetHero ? targetHero->getNameTranslated() : "none");
+				});
+			break;
+		}
+		default:
+			break;
+	}
+}
+
+void NewTurnProcessor::checkFirstWeekChallengeRewards(int currentDay)
+{
+	auto & gs = *gameHandler->gs;
+
+	if (gs.noCombatChallengeRewardDay > 0 && currentDay >= gs.noCombatChallengeRewardDay)
+	{
+		for (const auto & [color, playerState] : gs.players)
+		{
+			if (!playerState.isHuman())
+				continue;
+
+			if (!gs.noCombatChallengeViolated)
+			{
+				gameHandler->giveResource(color, EGameResID::GOLD, 5000);
+				InfoWindow iw;
+				iw.type = EInfoWindowMode::AUTO;
+				iw.player = color;
+				iw.text.appendRawString("Pacifist's Wager: Challenge Complete!\n\nYou avoided all combat for 4 days. The ancient spirit rewards you with 5,000 gold!");
+				iw.components.emplace_back(ComponentType::RESOURCE, GameResID(GameResID::GOLD), 5000);
+				gameHandler->sendAndApply(iw);
+				logGlobal->info("FW_NO_COMBAT_CHALLENGE: player %d rewarded 5000 gold (day %d)", color.getNum(), currentDay);
+			}
+			else
+			{
+				gameHandler->giveResource(color, EGameResID::GOLD, -2000);
+				InfoWindow iw;
+				iw.type = EInfoWindowMode::AUTO;
+				iw.player = color;
+				iw.text.appendRawString("Pacifist's Wager: Challenge Failed!\n\nYou initiated combat during the challenge. The ancient spirit punishes you -- 2,000 gold has been taken!");
+				iw.components.emplace_back(ComponentType::RESOURCE, GameResID(GameResID::GOLD), -2000);
+				gameHandler->sendAndApply(iw);
+				logGlobal->info("FW_NO_COMBAT_CHALLENGE: player %d penalized 2000 gold (day %d)", color.getNum(), currentDay);
+			}
+		}
+		gs.noCombatChallengeRewardDay = 0;
+		gs.noCombatChallengeViolated = false;
+	}
+
+	if (gs.noMinesChallengeRewardDay > 0 && currentDay >= gs.noMinesChallengeRewardDay)
+	{
+		if (!gs.noMinesChallengeViolated)
+		{
+			for (const auto & [color, playerState] : gs.players)
+			{
+				if (playerState.isHuman())
+				{
+					for (GameResID i : LIBRARY->resourceTypeHandler->getAllObjects())
+						gameHandler->giveResource(color, i, 5);
+
+					InfoWindow iw;
+					iw.type = EInfoWindowMode::AUTO;
+					iw.player = color;
+					iw.text.appendRawString("Prospector's Gamble: Challenge Complete!\n\nYou captured no mines for 4 days. The dwarven prospector delivers 5 of every resource!");
+					gameHandler->sendAndApply(iw);
+					logGlobal->info("FW_NO_MINES_CHALLENGE: player %d rewarded +5 all resources (day %d)", color.getNum(), currentDay);
+				}
+			}
+		}
+		gs.noMinesChallengeRewardDay = 0;
+		gs.noMinesChallengeViolated = false;
+	}
 }

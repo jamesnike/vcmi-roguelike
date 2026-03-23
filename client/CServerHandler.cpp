@@ -412,6 +412,13 @@ void CServerHandler::sendClientDisconnecting()
 void CServerHandler::setCampaignState(std::shared_ptr<CampaignState> newCampaign)
 {
 	setState(EClientState::LOBBY_CAMPAIGN);
+	si->campState = newCampaign;
+	si->mode = EStartMode::CAMPAIGN;
+
+	logGlobal->info("[PromoteTrace] setCampaignState: promotedRules=%d stageRulePromotionDone=%d",
+		static_cast<int>(newCampaign->getPromotedStageRules().size()),
+		newCampaign->isStageRulePromotionDone() ? 1 : 0);
+
 	LobbySetCampaign lsc;
 	lsc.ourCampaign = newCampaign;
 	sendLobbyPack(lsc);
@@ -440,7 +447,11 @@ void CServerHandler::setCampaignBonus(int bonusId) const
 void CServerHandler::setCampaignBonuses(const std::vector<int> & bonusIds,
 	const std::map<int, HeroTypeID> & extraHeroFixedChoiceByIndex,
 	const std::map<int, CreatureID> & extraCreatureChoiceByIndex,
-	const std::map<int, int32_t> & extraTierChoiceByIndex) const
+	const std::map<int, int32_t> & extraTierChoiceByIndex,
+	int32_t refreshCostGold,
+	int32_t refreshCostOre,
+	int32_t refreshCostWood,
+	int64_t refreshCostExp) const
 {
 	if(getState() == EClientState::GAMEPLAY) // FIXME: UI shouldn't sent commands in first place
 		return;
@@ -451,6 +462,10 @@ void CServerHandler::setCampaignBonuses(const std::vector<int> & bonusIds,
 	lscb.extraHeroFixedChoiceByIndex = extraHeroFixedChoiceByIndex;
 	lscb.extraCreatureChoiceByIndex = extraCreatureChoiceByIndex;
 	lscb.extraTierChoiceByIndex = extraTierChoiceByIndex;
+	lscb.refreshCostGold = refreshCostGold;
+	lscb.refreshCostOre = refreshCostOre;
+	lscb.refreshCostWood = refreshCostWood;
+	lscb.refreshCostExp = refreshCostExp;
 	sendLobbyPack(lscb);
 }
 
@@ -625,6 +640,15 @@ void CServerHandler::sendRemovePersistentBonus(int bonusIndex) const
 	sendLobbyPack(action);
 }
 
+void CServerHandler::sendPromoteStageRule(int ruleIndex, int tierChoice) const
+{
+	LobbyCampaignAction action;
+	action.action = LobbyCampaignAction::EAction::PROMOTE_STAGE_RULE;
+	action.promoteRuleIndex = ruleIndex;
+	action.promoteRuleTierChoice = tierChoice;
+	sendLobbyPack(action);
+}
+
 void CServerHandler::sendArmyOverflowResolution(const std::vector<int> & removals, const std::vector<CreatureID> & exclusions) const
 {
 	LobbyCampaignAction action;
@@ -672,6 +696,20 @@ void CServerHandler::sendAutoAdventureInGame() const
 
 	LobbyCampaignAction action;
 	action.action = LobbyCampaignAction::EAction::AUTO_ADVENTURE_INGAME;
+	sendLobbyPack(action);
+}
+
+void CServerHandler::sendUseCompletionTicket() const
+{
+	LobbyCampaignAction action;
+	action.action = LobbyCampaignAction::EAction::USE_COMPLETION_TICKET;
+	sendLobbyPack(action);
+}
+
+void CServerHandler::sendUseCompletionTicketLobby() const
+{
+	LobbyCampaignAction action;
+	action.action = LobbyCampaignAction::EAction::USE_COMPLETION_TICKET_LOBBY;
 	sendLobbyPack(action);
 }
 
@@ -925,6 +963,10 @@ void CServerHandler::startCampaignScenario(HighScoreParameter param, std::shared
 
 	if (!cs)
 		ourCampaign = si->campState;
+
+	logGlobal->info("[PromoteTrace] startCampaignScenario: promotedRules=%d stageRulePromotionDone=%d",
+		static_cast<int>(ourCampaign->getPromotedStageRules().size()),
+		ourCampaign->isStageRulePromotionDone() ? 1 : 0);
 
 	param.campaignName = cs->getNameTranslated();
 	cs->highscoreParameters.push_back(param);

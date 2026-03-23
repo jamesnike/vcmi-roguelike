@@ -19,6 +19,7 @@
 
 #include "../ResourceSet.h"
 #include "../TurnTimerInfo.h"
+#include "../constants/Enumerations.h"
 #include "../bonuses/Bonus.h"
 #include "../serializer/ESerializationVersion.h"
 #include "../gameState/EVictoryLossCheckResult.h"
@@ -532,6 +533,7 @@ struct DLL_LINKAGE PlayerEndsGame : public CPackForClient
 	StatisticDataSet statistic;
 	bool silentEnd = false;
 	bool isAutoAdventure = false;
+	bool isCompletionTicket = false;
 
 	void visitTyped(ICPackVisitor & visitor) override;
 
@@ -542,6 +544,7 @@ struct DLL_LINKAGE PlayerEndsGame : public CPackForClient
 		h & statistic;
 		h & silentEnd;
 		h & isAutoAdventure;
+		h & isCompletionTicket;
 	}
 };
 
@@ -1221,6 +1224,10 @@ struct DLL_LINKAGE NewTurn : public CPackForClient
 	std::optional<RumorState> newRumor; // only on new weeks
 	std::optional<InfoWindow> newWeekNotification; // only on new week
 
+	EDailyEventType dailyEvent = EDailyEventType::NONE;
+	int32_t dailyEventParam = 0;
+	std::optional<InfoWindow> dailyEventNotification;
+
 	NewTurn() = default;
 
 	template <typename Handler> void serialize(Handler & h)
@@ -1234,6 +1241,12 @@ struct DLL_LINKAGE NewTurn : public CPackForClient
 		h & playerIncome;
 		h & newRumor;
 		h & newWeekNotification;
+		if (h.hasFeature(Handler::Version::DAILY_EVENTS))
+		{
+			h & dailyEvent;
+			h & dailyEventParam;
+			h & dailyEventNotification;
+		}
 	}
 };
 

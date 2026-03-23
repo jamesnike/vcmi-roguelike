@@ -277,14 +277,20 @@ void CWindowWithArtifacts::putPickedArtifact(const CGHeroInstance & curHero, con
 	}
 	else if(ArtifactUtils::isSlotEquipment(dstLoc.slot))
 	{
-		const auto * si = GAME->interface()->cb->getStartInfo();
-		if(si && si->campState && si->campState->currentScenario().has_value())
+		bool isWarMachineSlot = dstLoc.slot == ArtifactPosition::MACH1
+			|| dstLoc.slot == ArtifactPosition::MACH2
+			|| dstLoc.slot == ArtifactPosition::MACH3;
+		if(!isWarMachineSlot)
 		{
-			const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
-			if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
+			const auto * si = GAME->interface()->cb->getStartInfo();
+			if(si && si->campState && si->campState->currentScenario().has_value())
 			{
-				GAME->interface()->showInfoDialog("Artifacts are disabled this stage.");
-				return;
+				const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
+				if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
+				{
+					GAME->interface()->showInfoDialog("Artifacts are disabled this stage.");
+					return;
+				}
 			}
 		}
 		if(pickedArt->canBePutAt(&curHero, dstLoc.slot, true) && (!curHero.getArt(targetSlot) || curHero.tempOwner == GAME->interface()->playerID))
@@ -337,14 +343,20 @@ void CWindowWithArtifacts::onClickPressedCommonArtifact(const CGHeroInstance & c
 	{
 		if(ArtifactUtils::isSlotEquipment(dstLoc.slot))
 		{
-			const auto * si = GAME->interface()->cb->getStartInfo();
-			if(si && si->campState && si->campState->currentScenario().has_value())
+			bool isWarMachineSlot = dstLoc.slot == ArtifactPosition::MACH1
+				|| dstLoc.slot == ArtifactPosition::MACH2
+				|| dstLoc.slot == ArtifactPosition::MACH3;
+			if(!isWarMachineSlot)
 			{
-				const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
-				if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
+				const auto * si = GAME->interface()->cb->getStartInfo();
+				if(si && si->campState && si->campState->currentScenario().has_value())
 				{
-					GAME->interface()->showInfoDialog("Artifacts are disabled this stage.");
-					return;
+					const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
+					if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
+					{
+						GAME->interface()->showInfoDialog("Artifacts are disabled this stage.");
+						return;
+					}
 				}
 			}
 		}

@@ -12,9 +12,9 @@ Edit the static arrays / tables there to rebalance.
 | Lives per run | **5** (tracked in `CampaignState::roguelikeLives`; losing in-game or clicking Abandon costs 1 life) |
 | Tavern hero hire cost | **1 500 gold** (`NumericConstants::HERO_GOLD_COST`) |
 | Battle surrender cost | **1/4** of normal H3 price (`battleGetSurrenderCost` divides by 4 after discount) |
-| AI count per stage | **3 – 5** (determined from `stageSeed`; hard cap = `min(5, map limit)`) |
+| AI count per stage | **Stage 1–3: 1 – 2** (small single-layer maps); **Stage 4+: 3 – 5** (determined from `stageSeed`; hard cap = `min(5, map limit)`) |
 | AI alliances | **None** — all AIs always fight independently (free-for-all) |
-| Opening reward popups | **5** normally; Pawn (30 % → **7**, else 50 % → **6**); Knight (60 % → **6**); +2 if EXTRA_REWARD_GROUPS bonus active |
+| Opening reward popups | **5** normally; Pawn (30 % → **7**, else 50 % → **6**); Knight (60 % → **6**); Rook (30 % → **6**); +2 if EXTRA_REWARD_GROUPS bonus active |
 | Options per popup | Always **5** (player picks 1 out of 5) |
 
 ---
@@ -37,7 +37,7 @@ The roguelike start screen uses chess-piece names that map to the standard diffi
 
 *Source: `rarityWeightsByDifficulty`. Rows sum to 100.*
 
-**Normal popup count**: 5 per stage. Extra popups are a comeback mechanic for low-difficulty previous stages: Pawn (Easy) has 30% chance for +2 extra (total 7) and 50% chance for +1 extra (total 6); Knight (Normal) has 60% chance for +1 extra (total 6). Higher difficulties (Rook/Queen/King) do not grant extra popups.
+**Normal popup count**: 5 per stage. Extra popups are a comeback mechanic for low-difficulty previous stages: Pawn (Easy) has 30% chance for +2 extra (total 7) and 50% chance for +1 extra (total 6); Knight (Normal) has 60% chance for +1 extra (total 6); Rook (Hard) has 30% chance for +1 extra (total 6). Higher difficulties (Queen/King) do not grant extra popups.
 
 ---
 
@@ -94,6 +94,9 @@ Categories that cannot produce a bonus for the current context (see "Condition" 
 | 33 | Extra Hero Extra Build  | **10** | Epic/Legendary; requires Extra Hero Build (ID 22); once per campaign; extra hero grants +1 building/day in starting town (stacks with main hero) |
 | 34 | Extra Hero Recruit Disc.| **10** | Epic/Legendary; requires Extra Hero Build (ID 22); once per campaign; extra hero grants 10% recruit cost reduction in starting town (stacks with main hero) |
 | 35 | Extra Reward Groups    | **10** | Junk/Common; stage after next gets +2 extra opening reward groups; consumed after use |
+| 51 | Spell Specialty        | **1** | Returns nullopt if rarity < Uncommon, hero has no spell specialty, or already chosen twice per campaign |
+| 52 | Skill Specialty        | **1** | Returns nullopt if rarity < Uncommon, hero has no secondary skill specialty, or already chosen twice per campaign |
+| 53 | Ballista Specialty     | **1** | Returns nullopt if rarity < Uncommon, hero has no ballista specialty, or already chosen twice per campaign |
 
 *Source: `CATEGORY_INCLUDE_PROB` array.*
 
@@ -208,26 +211,27 @@ Stage bonus `+⌊Stage/8⌋` added to the rolled amount (e.g. Stage 16 = +2, Sta
 
 ## 9. Artifact (Category: ARTIFACT)
 
-Artifacts are classified by **price-based tiers** (independent of original `EArtifactClass`). Returns nullopt at Junk. War machines, Spell Scroll, Spellbook, Grail, and already-owned artifacts are always excluded.
+Artifacts are classified into **price-based tiers**. If the H3 artifact class is **Relic** (`ART_RELIC`), the artifact is always forced into the Relic tier regardless of gold value. Returns nullopt at Junk. War machines, Spell Scroll, Spellbook, Grail, and already-owned artifacts are always excluded.
 
-**Relics** (`aClass == ART_RELIC`) and **combined (non-fused) artifacts** are **never offered directly**. Players must collect the individual constituents and assemble the relic themselves.
+**Combined (non-fused) artifacts** are **never offered directly** — only their individual constituents can appear. Relic-class artifacts (including constituents of combined artifacts) are available through normal tier/rarity gating.
 
-**Constituent injection:** When the player already owns at least one part of a combined artifact, each popup group has a **5% chance** to inject one sibling constituent as an extra option. This injected slot **consumes the ARTIFACT category slot** for that group, so the total artifact appearance rate stays unchanged — no second regular artifact will appear alongside it. Within the ARTIFACT category itself, remaining constituents also receive a **10× weight boost** (bypassing tier/rarity gating). Together this means ~1–2 popups per stage will offer a constituent, letting players steadily assemble combined artifacts without flooding every choice.
+**Constituent injection:** When the player already owns at least one part of a combined artifact, each popup group has a **5% chance** to inject one sibling constituent as an extra option. This injected slot **consumes the ARTIFACT category slot** for that group, so the total artifact appearance rate stays unchanged — no second regular artifact will appear alongside it. Within the ARTIFACT category itself, remaining constituents also receive a **+10 weight boost**. Both injection and boost **respect tier/rarity limits** — a constituent can only appear if its tier is allowed at the current rarity (e.g. a Relic-tier constituent only appears at Legendary).
 
 | Rarity | Allowed Artifact Tiers (weight) |
 |---|---|
 | Junk          | *(not offered)* |
 | Common        | Treasure (1×) |
 | Uncommon      | Treasure (6×), Minor (1×) |
-| Rare          | Treasure (5×), Minor (2×) |
-| Epic          | Treasure (2×), Minor (4×), Major (2×) |
-| Legendary     | Minor (3×), Major (4×) |
+| Rare          | Treasure (4×), Minor (3×), Major (1×) |
+| Epic          | Treasure (1×), Minor (3×), Major (3×) |
+| Legendary     | Minor (2×), Major (3×), Relic (2×) |
 
 | Tier | Price Range | Examples |
 |---|---|---|
 | Treasure | < 3 000 | Centaur's Axe, Shield of the Dwarven Lords |
 | Minor    | 3 000 – 7 999 | Necklace of Swiftness, Ring of Conjuring |
 | Major    | 8 000 – 14 999 | Sword of Hellfire, Staff of Wizardry |
+| Relic    | ≥ 15 000 | Lion's Shield of Courage, Helm of Heavenly Enlightenment |
 
 ---
 
@@ -489,7 +493,7 @@ Grants a permanent **+defense** OR **+HP** buff (50/50 coin flip) to **all your 
 | Uncommon   | (T1: +2 def / +1 HP), (T2: +1 def / +3 HP), (T3: +2 def / +5 HP), (T4: +2 def / +6 HP) |
 | Rare       | (T2: +2 def / +3 HP), (T3: +2 def / +5 HP), (T4: +3 def / +8 HP), (T5: +3 def / +12 HP) |
 | Epic       | (T3: +2 def / +6 HP), (T4: +3 def / +8 HP), (T5: +4 def / +12 HP), (T6: +5 def / +16 HP) |
-| Legendary  | (T4: +4 def / +9 HP), (T5: +5 def / +13 HP), (T6: +6 def / +18 HP), (T7: +8 def / +30 HP) |
+| Legendary  | (T4: +4 def / +9 HP), (T5: +5 def / +13 HP), (T6: +6 def / +18 HP), (T7: +10 def / +50 HP) |
 
 One option is chosen at random, then a 50% coin flip zeroes out either defense or HP, so only one stat is granted per pick.
 
@@ -509,7 +513,7 @@ Grants a permanent **+attack** OR **+damage** buff (50/50 coin flip) to **all yo
 | Uncommon   | (T1: +2 atk / +1 dmg), (T2: +1 atk / +3 dmg), (T3: +2 atk / +4 dmg), (T4: +2 atk / +5 dmg) |
 | Rare       | (T2: +2 atk / +3 dmg), (T3: +2 atk / +5 dmg), (T4: +3 atk / +6 dmg), (T5: +3 atk / +7 dmg) |
 | Epic       | (T3: +2 atk / +6 dmg), (T4: +3 atk / +7 dmg), (T5: +4 atk / +8 dmg), (T6: +5 atk / +9 dmg) |
-| Legendary  | (T4: +4 atk / +9 dmg), (T5: +5 atk / +10 dmg), (T6: +6 atk / +11 dmg), (T7: +8 atk / +15 dmg) |
+| Legendary  | (T4: +4 atk / +9 dmg), (T5: +5 atk / +10 dmg), (T6: +6 atk / +11 dmg), (T7: +10 atk / +25 dmg) |
 
 One option is chosen at random, then a 50% coin flip zeroes out either attack or damage, so only one stat is granted per pick.
 
@@ -540,6 +544,113 @@ When a bonus is added to `persistentBonuses` across stages, these merging rules 
 | CREATURE_DEF_BUFF / CREATURE_ATK_BUFF | Accumulated by hero + tier (same-tier picks sum their stat values) |
 | TOWN_CREATURES | Not persisted — applied directly to starting town recruitment pool at stage init; no cross-stage accumulation |
 | EXTRA_REWARD_GROUPS | Accumulated (groups count summed); delayed by 1 stage (applies at stage after next); consumed after being applied |
+| COMPLETION_TICKET | Not persisted — directly increments `roguelikeTickets` (capped at 2); no persistent entry stored |
+| SPELL_SPECIALTY_ENHANCE | Each pick stored as separate persistent entry (max 2); re-applied to hero each stage |
+| SKILL_SPECIALTY_ENHANCE | Each pick stored as separate persistent entry (max 2); re-applied to hero each stage |
+| BALLISTA_SPECIALTY_ENHANCE | Each pick stored as separate persistent entry (max 2); re-applied to hero each stage |
+
+---
+
+## 25b. Completion Ticket (Category: COMPLETION_TICKET)
+
+Grants **+1 completion ticket** (maximum of 2). Completion tickets can be used from Adventure Options to instantly win any non-boss stage, identical to the "dev win" cheat but consuming one ticket.
+
+- **Drop rate**: 2% inclusion probability at every rarity tier.
+- **Rarity restriction**: None — appears at all rarity tiers (Junk through Legendary).
+- **Cap**: `roguelikeTickets` is capped at 2; the bonus will not appear if the player already has 2 tickets.
+- **Effect**: Immediately increments `CampaignState::roguelikeTickets` upon selection (via `addPersistentBonus`); not stored as a persistent bonus entry.
+
+*Source: `COMPLETION_TICKET` in `BonusCategory` / `CATEGORY_INCLUDE_PROB` in `CampaignState.cpp`. Ticket spending logic in `NetPacksLobbyServer.cpp`.*
+
+---
+
+## 25c. Spell Specialty Enhancement (Category: SPELL_SPECIALTY)
+
+Enhances the hero's innate spell specialty. Only available if the hero has one of the recognized spell specialty types.
+
+- **Rarity**: Uncommon or higher (returns nullopt at Junk/Common)
+- **Inclusion probability**: 1 %
+- **Max picks per campaign**: 2
+
+### Effect by specialty type
+
+| Specialty Type | Example Heroes | Effect per pick |
+|---|---|---|
+| SPECIAL_SPELL_LEV | Solmyr (Chain Lightning), Deemer (Meteor Shower) | +15% spell damage (via `SPECIFIC_SPELL_DAMAGE`) |
+| SPECIFIC_SPELL_DAMAGE | Ciele (Magic Arrow, base 50%) | +15% spell damage (stacks: 65% → 80%) |
+| SPECIAL_PECULIAR_ENCHANT | Labetha (Stone Skin), Adela (Weakness) | +1 to tier-based buff/debuff value (via `SPECIAL_ADD_VALUE_ENCHANT`; sign matches spell positiveness) |
+| SPECIAL_ADD_VALUE_ENCHANT | Aenain (Disrupting Ray, −2) | +50% of existing add-value (i.e. −1 more) via second stacking bonus |
+| SPECIAL_FIXED_VALUE_ENCHANT | — | Excluded; this bonus never appears |
+
+### Timed.cpp stacking change
+
+To support multiple `SPECIAL_ADD_VALUE_ENCHANT` bonuses on the same hero (Aenain + campaign enhancement), `Timed::apply()` was changed from `getFirstBonus` to `getBonuses` for this type, summing all matching values. This is backward-compatible.
+
+*Source: `SPELL_SPECIALTY` in `BonusCategory` / `detectSpellSpecialty()` / `SPELL_SPECIALTY_ENHANCE` case in `CampaignState.cpp`.*
+
+---
+
+## 25d. Skill Specialty Enhancement (Category: SKILL_SPECIALTY)
+
+Enhances the hero's innate secondary skill specialty. Only available if the hero has a secondary skill specialty (e.g. Archery, Offence, Logistics, Sorcery, etc.).
+
+- **Rarity**: Uncommon or higher (returns nullopt at Junk/Common)
+- **Inclusion probability**: 1 %
+- **Max picks per campaign**: 2
+
+### Detection
+
+`detectSecondarySkillSpecialty()` iterates through all skills with non-empty `specialtyTargetBonuses` and checks if the hero's `specialty` bonus list contains a matching bonus type and subtype. Returns the skill and its Expert-level base value.
+
+### Effect
+
+Each pick adds a flat bonus to the skill's primary effect, computed as a percentage of the Expert-level value scaled by rarity:
+
+| Rarity | % of Expert value |
+|---|---|
+| Uncommon | 15% |
+| Rare | 25% |
+| Epic | 35% |
+| Legendary | 50% |
+
+Formula: `max(1, round(expertVal * rarityPct / 100))` — minimum 1 to avoid 0-value cards.
+
+### Example values for common skill specialties
+
+| Skill | Expert Value | Uncommon | Rare | Epic | Legendary |
+|---|---|---|---|---|---|
+| Archery (+% ranged dmg) | 50 | +8 | +13 | +18 | +25 |
+| Offence (+% melee dmg) | 30 | +5 | +8 | +11 | +15 |
+| Armorer (−% dmg taken) | 15 | +2 | +4 | +5 | +8 |
+| Logistics (+% movement) | 30 | +5 | +8 | +11 | +15 |
+| Sorcery (+% spell dmg) | 15 | +2 | +4 | +5 | +8 |
+| Intelligence (+% mana) | 100 | +15 | +25 | +35 | +50 |
+| Necromancy (+% raise) | 30 | +5 | +8 | +11 | +15 |
+| Estates (+gold/day) | 500 | +75 | +125 | +175 | +250 |
+
+At application time, the enhancement creates a `PERMANENT` bonus with the same `type`/`subtype` as the skill's `specialtyTargetBonuses[0]`, using `BASE_NUMBER` valueType and `CAMPAIGN_BONUS` source. This stacks additively with the skill's own effect.
+
+*Source: `SKILL_SPECIALTY` in `BonusCategory` / `detectSecondarySkillSpecialty()` / `SKILL_SPECIALTY_ENHANCE` case in `CampaignState.cpp`.*
+
+---
+
+## 25e. Ballista Specialty Enhancement (Category: BALLISTA_SPECIALTY)
+
+Enhances the ballista for heroes who specialize in it (Gurnisson, Arlach, Pyre, Christian).
+
+- **Rarity**: Uncommon or higher (returns nullopt at Junk/Common)
+- **Inclusion probability**: 1 %
+- **Max picks per campaign**: 2
+
+### Detection
+
+`detectBallistaSpecialty()` scans the hero's `specialty` bonuses for a `CCreatureTypeLimiter` with `creatureID == CreatureID::BALLISTA`. Returns true if found.
+
+### Effect
+
+Each pick grants **+3 Attack** and **+3 Defense** to the ballista creature (stacks additively, max +6/+6 with 2 picks). The bonuses are applied as `PERMANENT` `PRIMARY_SKILL` bonuses with a `CCreatureTypeLimiter` restricted to the ballista creature.
+
+*Source: `BALLISTA_SPECIALTY` in `BonusCategory` / `detectBallistaSpecialty()` / `BALLISTA_SPECIALTY_ENHANCE` case in `CampaignState.cpp`.*
 
 ---
 
@@ -561,107 +672,125 @@ When a building is **chosen**, `expandPrereqs()` immediately adds it and all imp
 
 ## Stage Rules (Random Modifiers)
 
-From **Stage 6** onwards, each stage receives random modifiers (rules) that debuff **all players (human and AI alike)** or provide AI-only buffs.  
-Rules are dealt from a shuffled deck of 56, so **no rule repeats** until the entire deck is exhausted.
+From **Stage 1** onwards, each stage receives random modifiers (rules) that have both a **negative** and a **positive** effect, making them dual-natured. The negative effect debuffs all players or buffs AI; the positive effect typically benefits human players only.
+This dual nature increases the value of **promoting** a temporary stage rule to permanent status after each stage.
+Rules are dealt from a shuffled deck of 59, so **no rule repeats** until the entire deck is exhausted.
 
 | Stages | Rule Count |
 |--------|-----------|
-| 0–5    | 0         |
-| 6–10   | 1         |
-| 11–15  | 2         |
-| 16–19  | 3         |
+| 1–5    | 1         |
+| 6–10   | 2         |
+| 11–19  | 3         |
 | 20 (Crucible boss) | 6 |
 | 20 (other bosses)  | 3 |
 
-Total picks across all stages: **5 + 10 + 12 + 6 = 33** (Crucible path) or **5 + 10 + 15 = 30** (other boss), from a pool of 56 — zero repeats guaranteed.
+Total picks across all stages: **5 + 10 + 27 + 6 = 48** (Crucible path) or **5 + 10 + 30 = 45** (other boss), from a pool of 56 — zero repeats guaranteed.
 
 ### Rule List (56 rules)
 
-#### Magic Debuffs (10 rules)
+#### Magic Rules (10 rules)
 
-| # | Rule ID | Display Text | Effect |
-|---|---------|-------------|--------|
-| 1 | `BAN_EARTH_AIR_MAGIC` | Earth and Air magic banned | Earth & Air school spells removed from `allowedSpells`, purged from hero spellbooks. Cannot be cast from any source (scrolls included). |
-| 2 | `BAN_FIRE_WATER_MAGIC` | Fire and Water magic banned | Fire & Water school spells removed from `allowedSpells`, purged from hero spellbooks. Cannot be cast from any source (scrolls included). |
-| 3 | `BAN_EARTH_WATER_MAGIC` | Earth and Water magic banned | Earth & Water school spells removed and purged. Cannot be cast from any source. |
-| 4 | `BAN_EARTH_FIRE_MAGIC` | Earth and Fire magic banned | Earth & Fire school spells removed and purged. Cannot be cast from any source. |
-| 5 | `BAN_WATER_AIR_MAGIC` | Water and Air magic banned | Water & Air school spells removed and purged. Cannot be cast from any source. |
-| 6 | `BAN_FIRE_AIR_MAGIC` | Fire and Air magic banned | Fire & Air school spells removed and purged. Cannot be cast from any source. |
-| 7 | `SPELL_COST_TRIPLE` | Mana pool reduced to 1/3 | `MANA_PER_KNOWLEDGE_PERCENTAGE -667` on all PlayerStates, reducing all hero mana pools to 1/3. |
-| 8 | `SPELL_DAMAGE_QUARTERED` | Spell damage reduced to 1/4 | `SPELL_DAMAGE -75` (SpellSchool::ANY) on all PlayerStates. All heroes' spells deal 25% of normal damage. |
-| 9 | `MAX_SPELL_LEVEL_2` | Max spell level: 2 | `MAX_LEARNABLE_SPELL_LEVEL` capped at 2 via `INDEPENDENT_MIN` on all PlayerStates. Level 3–5 spells cannot be learned or cast. |
-| 10 | `MANA_REGEN_HALVED` | Mana regeneration halved | All mana gain at day start is halved for all heroes. Covers daily regeneration, Mysticism, and town mage guild full-restoration. Enforced in `NewTurnProcessor::updateHeroesManaPoints()`. |
+| # | Rule ID | Display Text | Negative Effect | Positive Effect (Human) |
+|---|---------|-------------|--------|--------|
+| 1 | `BAN_EARTH_AIR_MAGIC` | Earth & Air cost x4 | Earth & Air spell mana cost ×4 | Fire & Water spell damage +30% |
+| 2 | `BAN_FIRE_WATER_MAGIC` | Fire & Water cost x4 | Fire & Water spell mana cost ×4 | Earth & Air spell damage +30% |
+| 3 | `BAN_EARTH_WATER_MAGIC` | Earth & Water cost x4 | Earth & Water spell mana cost ×4 | Fire & Air spell damage +30% |
+| 4 | `BAN_EARTH_FIRE_MAGIC` | Earth & Fire cost x4 | Earth & Fire spell mana cost ×4 | Water & Air spell damage +30% |
+| 5 | `BAN_WATER_AIR_MAGIC` | Water & Air cost x4 | Water & Air spell mana cost ×4 | Fire & Earth spell damage +30% |
+| 6 | `BAN_FIRE_AIR_MAGIC` | Fire & Air cost x4 | Fire & Air spell mana cost ×4 | Earth & Water spell damage +30% |
+| 7 | `SPELL_COST_TRIPLE` | Mana pool 1/3 | Mana pool reduced to 1/3 for all | Human heroes' Knowledge set to 8 (one-time, base stat) |
+| 8 | `SPELL_DAMAGE_QUARTERED` | Spell damage 1/4 | `SPELL_DAMAGE -75` (all schools) | Human heroes learn all Lv4-5 spells |
+| 9 | `MAX_SPELL_LEVEL_2` | Max spell level: 2 | Level 3-5 spells cannot be learned or cast (hard cap in `canCastThisSpell`) | Human heroes spell duration +2 |
+| 10 | `MANA_REGEN_HALVED` | Mana regen halved | Daily mana gain halved for all | Human heroes Knowledge +3 |
 
-#### Combat Debuffs (11 rules)
+#### Combat Rules (14 rules)
 
-| # | Rule ID | Display Text | Effect |
-|---|---------|-------------|--------|
-| 11 | `MORALE_PENALTY` | Morale -2 | `MORALE -2` on all PlayerStates. Propagates to all heroes/stacks. |
-| 12 | `LUCK_PENALTY` | Luck -2 | `LUCK -2` on all PlayerStates. Propagates to all heroes/stacks. |
-| 13 | `NO_FLEE_NO_SURRENDER` | Cannot flee or surrender | `BATTLE_NO_FLEEING` on all PlayerStates. No player (human or AI) can flee or surrender in any battle. |
-| 14 | `CREATURES_SPEED_MINUS_2` | Creature speed -2 | `STACKS_SPEED -2` on all PlayerStates. All creatures move 2 tiles slower. |
-| 15 | `HERO_FATIGUE_TRIPLED` | Hero fatigue ×3 (60%) | Base fatigue is −20% per battle. When active, all heroes (human and AI) suffer −60% instead. Applied to all four primary skills (ATK/DEF/SP/KN). |
-| 16 | `RANDOM_TIER_STATS_HALVED` | Tier N stats halved | A random creature tier (1–7, seeded per stage) has ATK/DEF/HP/Speed/Damage halved (`PERCENT_TO_ALL -50%` with `CreatureLevelLimiter`). Affects all players. |
-| 17 | `NEUTRAL_CREATURE_TIER_UPGRADE` | Neutral creatures upgraded | All neutral monsters on the map are upgraded by one tier within their faction (e.g. 100 Pikemen → 100 Archers). Tier 7 and faction-less creatures are unaffected. |
-| 18 | `NEUTRAL_CREATURES_EMPOWERED` | Neutrals ×3 power, +1 tier | All neutral monster stack counts tripled AND upgraded by one tier within their faction. Combines count boost with tier upgrade. Tier 7 and faction-less creatures only get count tripled. |
-| 19 | `WALL_DAMAGE_ASYMMETRY` | Arrow tower damage halved | Arrow tower damage (side towers and keep) halved for all towns (human and AI). Applied in `getTowerDamageRange()` / `getKeepDamageRange()`. |
-| 20 | `RANGED_DAMAGE_REDUCED` | Ranged damage -30% | `PERCENTAGE_DAMAGE_BOOST -30` (damageTypeRanged) on all PlayerStates. All ranged creature attacks deal 30% less damage. |
-| 21 | `MELEE_SPEED_BONUS` | Non-ranged creature speed +2 | `STACKS_SPEED +2` with `NoneOfLimiter(SHOOTER)` on all PlayerStates. All non-ranged creatures gain +2 speed. |
+| # | Rule ID | Display Text | Negative Effect | Positive Effect (Human) |
+|---|---------|-------------|--------|--------|
+| 11 | `MORALE_PENALTY` | Morale -2 | Morale -2 for all players | Mixed creatures no morale penalty |
+| 12 | `LUCK_PENALTY` | Luck -2 | Luck -2 for all players | Lucky strike damage doubled (3x total) |
+| 13 | `NO_FLEE_NO_SURRENDER` | Cannot flee/surrender | No flee/surrender for all | Commander exp +50% |
+| 14 | `CREATURES_SPEED_MINUS_2` | Speed -2 | All creatures -2 speed | Human ranged damage +30% |
+| 15 | `HERO_FATIGUE_TRIPLED` | Fatigue ×3 | 60% fatigue for all heroes | Max 1 hero recruitment per turn |
+| 16 | `RANDOM_TIER_STATS_HALVED` | Tier N stats halved | Random tier ATK/DEF/HP/Speed/Damage halved | That tier recruitment cost -50% |
+| 17 | `NEUTRAL_CREATURE_TIER_UPGRADE` | Neutrals +1 tier | Neutral monsters upgraded one tier | Neutral kill exp +50% |
+| 18 | `NEUTRAL_CREATURES_EMPOWERED` | Neutrals ×3, +1 tier | Neutral stacks ×3 and +1 tier | Neutral kill exp +70% |
+| 19 | `WALL_DAMAGE_ASYMMETRY` | Tower dmg halved | Arrow tower damage halved | Garrison hero Defense +30% |
+| 20 | `RANGED_DAMAGE_REDUCED` | Ranged dmg -30% | All ranged damage -30% | Human ranged creatures speed +4 |
+| 21 | `MELEE_SPEED_BONUS` | Melee speed +2 | Non-ranged creatures +2 speed | Double Creature Buff cap +1 |
+| 57 | `LOW_TIER_STATS_REDUCED` | T1-T4 stats -30% | T1-T4 creature ATK/DEF/HP/Speed/Damage -30% for all | — |
+| 58 | `SMALL_STACK_PRAYER` | Stacks <10 get Prayer | At battle start, all creature stacks with <10 units gain Advanced Prayer (+4 ATK/DEF/Speed) for all | — |
+| 59 | `FLYING_LUCK_BONUS` | Flying Luck +3 | At battle start, all flying creatures gain +3 Luck for all | — |
 
-#### Economy Debuffs (8 rules)
+#### Economy Rules (8 rules)
 
-| # | Rule ID | Display Text | Effect |
-|---|---------|-------------|--------|
-| 22 | `GOLD_INCOME_HALVED` | All income halved | Bresenham-style integer halving in `NewTurnProcessor` for all players. E.g. 1 wood/day → 1 every other day. |
-| 23 | `BUILDING_COST_DOUBLED` | Building gold cost doubled | `CGTownInstance::getBuildingCost()` multiplies gold cost ×2 for all towns (resources unchanged). |
-| 24 | `RESOURCE_INCOME_HALVED` | Resource income halved (excl. gold) | Bresenham-style halving for non-gold resources for all players. Gold income is unaffected. |
-| 25 | `CREATURE_GROWTH_HALVED` | Creature growth halved | `handicap.percentGrowth = 50` for all players in `initDifficulty()`. |
-| 26 | `TOWN_CREATURE_COUNT_HALVED` | Town creatures halved | All creature recruitment counts in all towns halved (min 0) at stage start. |
-| 27 | `MOST_BUFFED_TIER_GROWTH_HALVED` | Top-buffed tier growth halved | The creature tier with the most accumulated growth-rate bonuses has its weekly growth halved in `NewTurnProcessor` for all towns. |
-| 28 | `STARTING_RESOURCE_ZEROED` | Starting resource zeroed | One random resource (Wood/Ore/Mercury/Sulfur/Crystal/Gems, seeded per stage) is set to 0 for all players at stage start, ignoring all starting bonuses. |
-| 29 | `GOLD_ZERO_CITYHALL_NO_CAPITOL` | 0 gold, City Hall, no Capitol | All players start with 0 gold. City Hall (and prerequisites) is force-built in all owned towns. Capitol is added to `forbiddenBuildings`, permanently preventing construction. |
+| # | Rule ID | Display Text | Negative Effect | Positive Effect (Human) |
+|---|---------|-------------|--------|--------|
+| 22 | `GOLD_INCOME_HALVED` | Gold income -40% | All gold income -40% for all players | Human starting gold +60% |
+| 23 | `BUILDING_COST_DOUBLED` | Building cost ×2 | Building gold cost doubled for all | AI starts with 3 fewer buildings |
+| 24 | `RESOURCE_INCOME_HALVED` | Resources halved | Non-gold resource income halved | Building cost -10% for all |
+| 25 | `CREATURE_GROWTH_HALVED` | Growth halved | Creature growth halved for all | Human town creature count +40% |
+| 26 | `TOWN_CREATURE_COUNT_HALVED` | Town creatures halved | Town recruitment counts halved | Human creature growth +25% |
+| 27 | `MOST_BUFFED_TIER_GROWTH_HALVED` | Best tier growth halved | Top-buffed tier growth halved | That tier's creature stats +30% (human) |
+| 28 | `STARTING_RESOURCE_ZEROED` | Resource zeroed | One random resource set to 0 | Human resource income +10% |
+| 29 | `GOLD_ZERO_CITYHALL_NO_CAPITOL` | 0 gold, City Hall | 0 gold, City Hall built | Human gold_income bonus +10% |
 
-#### Hero Debuffs (11 rules)
+#### Hero Rules (11 rules)
 
-| # | Rule ID | Display Text | Effect |
-|---|---------|-------------|--------|
-| 30 | `KNOWLEDGE_CAP_2` | Knowledge capped at 2 | `PRIMARY_SKILL(KNOWLEDGE)` capped at 2 via `INDEPENDENT_MIN` on all PlayerStates. Affects all heroes (human and AI) including newly recruited. |
-| 31 | `SPELL_POWER_CAP_2` | Spell Power capped at 2 | `PRIMARY_SKILL(SPELL_POWER)` capped at 2 via `INDEPENDENT_MIN` on all PlayerStates. Affects all heroes (human and AI). |
-| 32 | `ATTACK_CAP_3` | Attack capped at 3 | `PRIMARY_SKILL(ATTACK)` capped at 3 via `INDEPENDENT_MIN` on all PlayerStates. Affects all heroes (human and AI). |
-| 33 | `DEFENSE_CAP_3` | Defense capped at 3 | `PRIMARY_SKILL(DEFENSE)` capped at 3 via `INDEPENDENT_MIN` on all PlayerStates. Affects all heroes (human and AI). |
-| 34 | `XP_GAIN_HALVED` | XP gain halved | `HERO_EXPERIENCE_GAIN_PERCENT -50` on all PlayerStates. All heroes (human and AI) gain 50% XP. |
-| 35 | `SIGHT_RADIUS_REDUCED` | Sight -3, lookout towers 1/3 | `SIGHT_RADIUS -3` on all PlayerStates. Additionally: Tower faction Lookout Tower bonus reduced from +15 to +5 (`SIGHT_RADIUS -10` on all Tower towns). Redwood Observatory and Pillar of Fire reveal radius reduced from 20 to 6 (1/3). |
-| 36 | `MOVEMENT_REDUCED` | Movement -500/day | `MOVEMENT -500` (land) on all PlayerStates. All heroes have 500 fewer movement points per day. |
-| 37 | `STARTING_ARMY_HALVED` | Starting army halved | All hero (human and AI) starting army creature counts halved (min 1) at stage start. |
-| 38 | `MOVEMENT_CAP_2500` | Movement capped at 2500 | Movement capped at 2500 in `NewTurnProcessor`. All heroes cannot exceed 2500 land movement points per day regardless of bonuses. |
-| 39 | `ATK_DEF_HALVED` | Attack & Defense halved | `PRIMARY_SKILL(ATTACK)` and `PRIMARY_SKILL(DEFENSE)` both receive `PERCENT_TO_ALL -50%` on all PlayerStates. Affects all heroes (human and AI) throughout the stage. |
-| 40 | `POWER_KNOWLEDGE_HALVED` | Spell Power & Knowledge halved | `PRIMARY_SKILL(SPELL_POWER)` and `PRIMARY_SKILL(KNOWLEDGE)` both receive `PERCENT_TO_ALL -50%` on all PlayerStates. Affects all heroes (human and AI) throughout the stage. |
+| # | Rule ID | Display Text | Negative Effect | Positive Effect (Human) |
+|---|---------|-------------|--------|--------|
+| 30 | `KNOWLEDGE_CAP_2` | KN cap 2 | Knowledge capped at 2 for all | AI heroes +3 ATK +3 DEF |
+| 31 | `SPELL_POWER_CAP_2` | SP cap 2 | Spell Power capped at 2 for all | AI heroes regenerate 30% max mana daily |
+| 32 | `ATTACK_CAP_3` | ATK cap 3 | Attack capped at 3 for all | Human creature base Defense set to 3 |
+| 33 | `DEFENSE_CAP_3` | DEF cap 3 | Defense capped at 3 for all | Human creature base Attack set to 3 |
+| 34 | `XP_GAIN_HALVED` | XP halved | XP gain -50% for all | Double Hero EXP bonus cap raised to 2 |
+| 35 | `SIGHT_RADIUS_REDUCED` | Sight -3 | Sight -3, lookout towers 1/3 | Human movement +30% |
+| 36 | `MOVEMENT_REDUCED` | Movement -500 | Movement -500/day for all | Human terrain penalty reduced (+150 move) |
+| 37 | `STARTING_ARMY_HALVED` | Army halved | Starting army counts halved | Double Stack bonus cap raised to 3 |
+| 38 | `MOVEMENT_CAP_2500` | Move cap 3000 | Movement capped at 3000/day | Human sight radius +3 |
+| 39 | `ATK_DEF_HALVED` | ATK/DEF -30% | Attack & Defense -30% for all | Human Spell Power & Knowledge +30% (one-time on promote) |
+| 40 | `POWER_KNOWLEDGE_HALVED` | SP/KN halved | Spell Power & Knowledge -50% for all | Human Attack & Defense +30% (one-time on promote) |
 
-#### Artifact Debuff (1 rule)
+#### Artifact Rule (1 rule)
 
-| # | Rule ID | Display Text | Effect |
-|---|---------|-------------|--------|
-| 41 | `NULLIFY_ARTIFACTS` | Artifacts disabled | All equipped artifacts (except Spellbook) stripped from all heroes (human and AI) at stage start. Equipping blocked for the entire stage (server + client checks). |
+| # | Rule ID | Display Text | Negative Effect | Positive Effect |
+|---|---------|-------------|--------|--------|
+| 41 | `NULLIFY_ARTIFACTS` | Artifacts disabled | All equipped artifacts stripped (except Spellbook) | All creature damage -30% (global) |
 
-#### AI Buffs (15 rules)
+#### AI Rules (15 rules)
 
-| # | Rule ID | Display Text | Effect |
-|---|---------|-------------|--------|
-| 42 | `AI_DOUBLE_ARMY` | AI army doubled | All AI hero stacks ×2 at stage start (one-time). |
-| 43 | `AI_DOUBLE_EXPERIENCE` | AI experience doubled | AI **starting** hero XP ×2 at stage start (one-time). Tavern-recruited AI heroes are unaffected (start at level 1). |
-| 44 | `AI_EXTRA_GROWTH` | AI creature growth +100% | `handicap.percentGrowth += 100` for AI players in `initDifficulty()`. |
-| 45 | `AI_FULL_VISION` | AI has full map vision | AI fog of war fully revealed in `initRoguelikeStageVision()`. |
-| 46 | `AI_INCOME_DOUBLED` | AI income doubled | `handicap.percentIncome *= 2` for AI players in `initDifficulty()`. |
-| 47 | `AI_DOUBLE_RESOURCE` | AI resource income doubled | Non-gold resource income ×2 for AI in `NewTurnProcessor`. Wood, stone, and rare resources doubled. |
-| 48 | `AI_MOVEMENT_INCREASED` | AI movement +500/day | `MOVEMENT +500` (land) on AI PlayerState. All AI heroes gain 500 extra movement per day. |
-| 49 | `AI_SPELL_POWER_INCREASED` | AI Spell Power +10 | `PRIMARY_SKILL(SPELL_POWER) +10` on AI PlayerState. All AI heroes gain +10 Spell Power. |
-| 50 | `AI_KNOWLEDGE_INCREASED` | AI Knowledge +12 | `PRIMARY_SKILL(KNOWLEDGE) +12` on AI PlayerState. All AI heroes gain +12 Knowledge. |
-| 51 | `AI_ATTACK_INCREASED` | AI Attack +8 | `PRIMARY_SKILL(ATTACK) +8` on AI PlayerState. All AI heroes gain +8 Attack. |
-| 52 | `AI_DEFENSE_INCREASED` | AI Defense +8 | `PRIMARY_SKILL(DEFENSE) +8` on AI PlayerState. All AI heroes gain +8 Defense. |
-| 53 | `AI_EXTRA_ARTIFACT` | AI heroes get extra artifacts | Each AI hero receives N random artifacts at stage start, where N = their current equipped artifact count (excluding Spellbook and Catapult). |
-| 54 | `AI_CREATURES_SPEED_PLUS_2` | AI creature speed +2 | `STACKS_SPEED +2` on AI PlayerState. All AI creatures gain +2 speed. |
-| 55 | `AI_FULL_MANA_REGEN` | AI mana fully restored daily | AI heroes' mana restored to `manaLimit()` at the start of each day. Enforced in `NewTurnProcessor::updateHeroesManaPoints()`. |
-| 56 | `AI_FATIGUE_REDUCED` | AI fatigue halved | AI hero fatigue reduced: hero battles −10% (from −15%), neutral battles −5% (from −10%). Enforced in `BattleResultProcessor`. |
+| # | Rule ID | Display Text | Negative Effect (AI Buff) | Positive Effect (Human Benefit) |
+|---|---------|-------------|--------|--------|
+| 42 | `AI_DOUBLE_ARMY` | AI army ×2 | AI hero stacks ×2 at start | AI gold income -30% |
+| 43 | `AI_DOUBLE_EXPERIENCE` | AI exp +30% | AI hero XP +30% at start | AI cannot attack human in week 1 |
+| 44 | `AI_EXTRA_GROWTH` | AI growth +60% | AI creature growth +60% | AI hero starting exp halved |
+| 45 | `AI_FULL_VISION` | AI full vision | AI fog of war revealed | Player gains an AI ally (>2 players) |
+| 46 | `AI_INCOME_DOUBLED` | AI income ×2 | AI income ×2 | AI movement limited in week 1 |
+| 47 | `AI_DOUBLE_RESOURCE` | AI resources ×2 | AI non-gold resources ×2 | Mine guards halved |
+| 48 | `AI_MOVEMENT_INCREASED` | AI move +300 | AI heroes +300 movement | AI fatigue raised to 20% |
+| 49 | `AI_SPELL_POWER_INCREASED` | AI SP +6 | AI Spell Power +10 | AI Attack & Defense -30% |
+| 50 | `AI_KNOWLEDGE_INCREASED` | AI KN +8 | AI Knowledge +12 | Primary Skill bonus drop rate +15% |
+| 51 | `AI_ATTACK_INCREASED` | AI ATK +4 | AI Attack +8 | Double ATK bonus cap raised to 2 |
+| 52 | `AI_DEFENSE_INCREASED` | AI DEF +4 | AI Defense +8 | Double DEF bonus cap raised to 2 |
+| 53 | `AI_EXTRA_ARTIFACT` | AI extra artifacts | AI heroes get N random artifacts | Artifact bonus drop rate +10% |
+| 54 | `AI_CREATURES_SPEED_PLUS_2` | AI speed +2 | AI creatures +2 speed | AI can't capture player mines for 2 weeks |
+| 55 | `AI_FULL_MANA_REGEN` | AI full mana | AI mana fully restored daily | Player creature speed +2 |
+| 56 | `AI_FATIGUE_REDUCED` | AI fatigue halved | AI fatigue halved | AI daily movement -100 |
+
+#### Additional Rules (10 rules)
+
+| # | Rule ID | Display Text | Negative Effect | Positive Effect (Human) |
+|---|---------|-------------|--------|--------|
+| 56 | `AI_FLEE_WILLINGNESS` | AI flee ↑ | AI heroes have higher flee willingness (retreatThreshold=0.3, absolute=100000) | First surrender per stage costs 0 gold |
+| 57 | `MARKET_BUILDING_COSTLY` | Market cost ×2 | Marketplace building cost doubled | Market trade prices 50% cheaper (doubled market efficiency) |
+| 58 | `NEUTRAL_POWER_REDUCED` | Neutral power -40% | All neutral creature stacks -40% count (stackable with other neutral modifiers) | On promote, gain 5 upgraded tier-6 creatures of locked faction |
+| 59 | `AI_DAILY_EXPERIENCE` | AI daily +500 XP | All AI heroes gain 500 XP at start of each day | In subsequent stages, SECONDARY_SKILL bonus drop rate doubled |
+| 60 | `AI_TIER2_STATS_BUFFED` | AI T2 stats +50% | All AI tier-2 creatures gain +50% ATK/DEF/HP/Damage | In subsequent stages, Creature Def Buff drop rate doubled |
+| 61 | `AI_TIER3_STATS_BUFFED` | AI T3 stats +30% | All AI tier-3 creatures gain +30% ATK/DEF/HP/Damage | In subsequent stages, Creature Atk Buff drop rate doubled |
+| 62 | `AI_LUCK_INCREASED` | AI Luck +1 | All AI heroes gain +1 Luck | Breath attack range extended from 2 to 3 hexes (via WIDE_BREATH) |
+| 63 | `EXTRA_RETALIATION_ALL` | All +1 retaliation | All creatures in battle gain +1 retaliation | On promote, player chooses a tier — that tier gets BLOCKS_RETALIATION |
+| 64 | `ENCHANTER_ON_RECRUIT` | Hired heroes +3 Enchanters | All newly recruited heroes (not starting hero) come with 3 Enchanters (CreatureID 136) | On promote, player chooses a creature from starting army — that creature gets Aging spell on attack (100% chance) |
+| 65 | `AI_TIER4_SPEED_BUFFED` | AI T4 speed +2 | All AI tier-4 creatures gain +2 speed | On promote, player chooses a tier — that tier gets +2 speed |
 
 ### Rule Assignment Algorithm
 
@@ -669,8 +798,8 @@ Rules are assigned using a **deck-deal** approach to prevent repeats:
 
 1. Use stage 0's seed to create a deterministic RNG.
 2. Fisher-Yates shuffle the 54-rule pool.
-3. Deal rules sequentially: stage 6 gets rule[0], stage 7 gets rule[1], etc.
-4. Multi-rule stages consume multiple cards: stages 11–15 take 2 each, stages 16+ take 3 each (Crucible boss at stage 20 takes 6).
+3. Deal rules sequentially: stage 1 gets rule[0], stage 2 gets rule[1], etc.
+4. Multi-rule stages consume multiple cards: stages 0–9 take 1 each, stages 10–19 take 2 each (Crucible boss at stage 20 takes 6).
 5. If the deck is exhausted, reshuffle and continue (unlikely with 30–33 picks from 56).
 6. Rules are deterministic per campaign — retrying the same stage keeps the same rules.
 
@@ -679,16 +808,23 @@ Rules are assigned using a **deck-deal** approach to prevent repeats:
 | File | Role |
 |------|------|
 | `lib/campaign/CampaignState.h` | `RoguelikeStageRuleType` enum, `getStageRules()` declaration, helper method declarations |
-| `lib/campaign/CampaignState.cpp` | `generateAllStageRules()`, `getStageRules()`, `getStageRuleDisplayText()`, `getMostBuffedGrowthTier()`, `getZeroedResourceType()`, `getNerfedCreatureTier()` |
-| `lib/gameState/CGameStateCampaign.cpp` | `applyRoguelikeStageRules()` — applies spell bans, bonuses, artifact stripping, AI buffs, army/town creature halving, observatory sight reduction, neutral creature tier upgrade |
-| `lib/gameState/CGameState.cpp` | `initDifficulty()` — economy handicaps; `initRoguelikeStageVision()` — AI full vision |
-| `lib/mapObjects/CGTownInstance.cpp` | `getBuildingCost()` — building cost doubling |
-| `server/processors/NewTurnProcessor.cpp` | Income halving (Bresenham distribution); AI resource doubling; most-buffed tier growth halving |
-| `server/battles/BattleResultProcessor.cpp` | Hero fatigue tripling |
+| `lib/campaign/CampaignState.cpp` | `generateAllStageRules()`, `getStageRules()`, `getStageRuleDisplayText()`, bonus pool cap modifications (rules 34,37,50-53) |
+| `lib/gameState/CGameStateCampaign.cpp` | `applyRoguelikeStageRules()` — spell bans, bonuses, human positive effects, AI buffs/nerfs, army/town creature ops, mine guards, AI ally |
+| `lib/gameState/CGameState.cpp` | `initDifficulty()` — economy handicaps, growth modifiers (rule 26) |
+| `lib/mapObjects/CGTownInstance.cpp` | `getBuildingCost()` — building cost doubling + rule 24 discount; `getCreatureRecruitCost()` — rule 16 tier discount |
+| `lib/mapObjects/MiscObjects.cpp` | `CGMine::onHeroVisit()` — rule 54 AI mine capture restriction |
+| `lib/mapObjects/army/CArmedInstance.cpp` | `updateMoraleBonusFromArmy()` — rule 11 mixed morale prevention |
+| `lib/battle/DamageCalculator.cpp` | `getAttackLuckFactor()` — rule 12 luck damage doubling |
+| `lib/battle/BattleInfo.cpp` | `setupBattle()` — battle-start bonuses for rules 58 (SMALL_STACK_PRAYER) and 59 (FLYING_LUCK_BONUS) |
+| `lib/callback/CGameInfoCallback.cpp` | `canBuildStructure()` — dwelling prerequisite bypass for NO_DWELLING_PREREQUISITES campaign rule |
+| `server/processors/NewTurnProcessor.cpp` | Income bonuses (rules 28,29,42); AI movement restrictions (rules 46,56) |
+| `server/battles/BattleResultProcessor.cpp` | Hero fatigue; neutral exp bonuses (rules 17,18); AI fatigue increase (rule 48) |
+| `server/CGameHandler.cpp` | Commander exp (rule 13); AI attack block (rule 43); tier cost discount (rule 16) |
+| `server/processors/HeroPoolProcessor.cpp` | Hero recruitment limit (rule 15) |
+| `client/windows/GUIClasses.cpp` | Hero recruitment limit UI (rule 15) |
 | `client/lobby/CBonusSelection.cpp` | UI display of stage rules |
-| `server/CGameHandler.cpp` | Server-side artifact equip block |
 | `client/windows/CWindowWithArtifacts.cpp` | Client-side artifact equip block |
-| `lib/mapObjects/CGHeroInstance.cpp` | `canCastThisSpell()` — banned spell enforcement |
+| `lib/mapObjects/CGHeroInstance.cpp` | `canCastThisSpell()` — `maxSpellLevel` hard cap enforcement; `getSpellCost()` — banned school ×4 mana cost |
 
 ---
 
@@ -765,7 +901,7 @@ Campaign rules are global modifiers that fundamentally alter gameplay — each o
 - Player picks exactly 1 via a popup (`CObjectListWindow`); right-click shows the full description.
 - The choice is stored in `CampaignState::builtInRule` and serialized with the campaign save.
 
-### Rule List (24 rules)
+### Rule List (26 rules)
 
 | # | Enum ID | Short Name | Description |
 |---|---------|-----------|-------------|
@@ -775,17 +911,17 @@ Campaign rules are global modifiers that fundamentally alter gameplay — each o
 | 4 | `AIR_EARTH_MAGIC_DOUBLE_DAMAGE` | Glass Cannon Mage | Start with Adv Air + Earth magic + random Tome of Air or Earth Magic (50/50). Own troops take double physical damage in battle (applied in `BattleActionProcessor::processAttack`). |
 | 5 | `BUILDING_COST_RECRUITMENT` | Spartan Camp | Fewer starting town buildings = cheaper recruitment. 0 buildings = 5% cost, +12% per building. Building count is always read from the starting town. Discount applied on both client display (`CGTownInstance::getCreatureRecruitCost`) and server deduction (`CGameHandler::recruitCreatures`). |
 | 6 | `BARRACKS_ONLY` | Barracks Commander | Only dwelling buildings can be built (Village Hall, Fort, dwellings, upgrades, and their prerequisites whitelisted; everything else forbidden). Town creature count +50%. |
-| 7 | `THIRD_MOVEMENT_DIMENSION_DOOR` | Dimension Walker | Movement ×1/3. All heroes know Dimension Door (1/3 mana cost). Secondary skill reward appearance rate doubled in bonus pool. |
+| 7 | `THIRD_MOVEMENT_DIMENSION_DOOR` | Dimension Walker | Movement ×1/3. All heroes know Dimension Door (1/3 mana cost) + Basic Mysticism. Secondary skill reward appearance rate doubled in bonus pool. |
 | 8 | `DOMINANCE_LIVES_NO_WALLS` | Gladiator | Dominance victory (total army > 125% of strongest AI) grants +1 life (cap 5). Non-dominance outcome costs -1 extra life. Friendly castle walls/towers deal double damage. Creature growth reduced by 25%. |
 | 9 | `SINGLE_SLOT_DOUBLE_GROWTH` | One-Stack Army | Main/extra heroes can only carry 1 creature type (tavern-recruited heroes unrestricted). Creature growth +50%. Carried creature stats +50% (ATK/DEF/DMG/HP via bonuses). Opening rewards trigger a stack-removal popup if >1 type present. Invalid creature moves silently rejected. |
 | 10 | `PORTAL_ARMY_LOSS_TOWN_PORTAL` | Portal Tax | Passing through portals/gates costs 15% army. Heroes know Town Portal (1/3 mana cost) + Basic Earth Magic secondary skill. |
 | 11 | `DOUBLE_INCOME_NO_EARLY_GROWTH` | Investor | Daily gold income doubled. Zero creature growth for the first week (day 1–7). |
-| 12 | `AUTO_CAPTURE_ZONE_MINES` | Conqueror | Capturing a town claims all mines in its zone (properly registered via `addOwnedObject`). Starting resources (excl. gold) set to 0. All resource income +60%. |
-| 13 | `NEUTRAL_BLESSED_DOUBLE_HP` | Monster Hunter | All neutral creatures: permanent Adv Prayer (+4 ATK/DEF/SPD, displayed as spell effect icon), +1 Morale/Luck, double HP, upgraded by one tier (adventure map popup shows upgraded type). 50% chance to drop a random Treasure/Minor/Major artifact on kill (popup notification). Bonuses applied directly to each `CGCreature` object. |
+| 12 | `AUTO_CAPTURE_ZONE_MINES` | Conqueror | Capturing a town claims all same-level mines in its zone (properly registered via `addOwnedObject`). Starting resources (excl. gold) set to 0. WOOD_ORE / RARE_RES opening rewards filtered. Resource income bonus +30%. |
+| 13 | `NEUTRAL_BLESSED_DOUBLE_HP` | Monster Hunter | All neutral creatures: permanent Adv Prayer (+4 ATK/DEF/SPD, displayed as spell effect icon), +1 Morale/Luck, upgraded by one tier (adventure map popup shows upgraded type). 50% chance to drop a random Treasure/Minor/Major artifact on kill (popup notification). Bonuses applied directly to each `CGCreature` object. |
 | 14 | `DOUBLE_SPELL_HALF_CREATURE_DMG` | Arcane Dominion | Spell damage doubled (`SPELL_DAMAGE +100`). Creature physical damage halved (`PERCENTAGE_DAMAGE_BOOST -50` melee and ranged). Start with a random spell damage orb (Orb of Firmament/Silt/Tempestuous Fire/Driving Rain). |
 | 15 | `FLY_SPELL_LATE_NO_GROWTH` | Eagle Eye | Start with Fly spell (1/3 mana cost) + Basic Air Magic secondary skill. After week 2 (day > 14), all town creature growth becomes 0. |
 | 16 | `HERO_CAP_2_EXTRA_HERO` | Dynamic Duo | Hero cap is 2 (human player only; AI unaffected). Start with an extra hero + Basic Learning secondary skill. Cap enforced in `HeroPoolProcessor::hireHero`. |
-| 17 | `TOWN_COUNT_GROWTH_SCALING` | Empire Builder | Base creature growth -40%. Each town owned adds +40% growth. Formula: `growth × (60 + townCount × 40) / 100`. |
+| 17 | `TOWN_COUNT_GROWTH_SCALING` | Empire Builder | Base creature growth -40%. Each additional town adds +40% growth. Formula: `growth × (60 + (townCount-1) × 40) / 100`. |
 | 18 | `FIRE_MAGIC_ONLY` | Pyromancer | Start with Basic Fire Magic + Tome of Fire Magic artifact + Knowledge +2. Other magic schools disabled. |
 | 19 | `WATER_MAGIC_ONLY` | Hydromancer | Start with Basic Water Magic + Tome of Water Magic artifact + Knowledge +2. Other magic schools disabled. |
 | 20 | `ATK_DEF_DOUBLED_SP_KN_HALVED` | Brute Force | Campaign ATK/DEF primary skill bonuses doubled (additive, only affects accumulated campaign rewards). SP/KN total halved (`PERCENT_TO_ALL -50`). Double ATK/DEF rewards can appear up to twice; Double SP/KN rewards removed from reward pool. |
@@ -793,6 +929,8 @@ Campaign rules are global modifiers that fundamentally alter gameplay — each o
 | 22 | `RANGED_ONLY_ARCHERY` | Archer's Creed | Only ranged creatures allowed on main/extra hero (tavern-recruited heroes unrestricted). Main hero gets Basic Archery + Golden Bow artifact. Ranged fallback added if hero army becomes empty. Opening rewards filtered for ranged-only. |
 | 23 | `AZURE_DRAGON_ONLY` | Dragon Lord | Start with 1 Azure Dragon (hero army cleared, Azure Dragon placed in slot 0). Normal recruitment and growth. |
 | 24 | `OBELISK_SIGHT_MOVEMENT_CAP` | Obelisk Vision | Area around all obelisks revealed at start. Daily movement capped at 1500. |
+| 25 | `NO_DWELLING_PREREQUISITES` | Free Architect | All dwellings (T1-T7 + upgrades) require no prerequisite buildings — only gold and resources. **Human-only**: AI towns still require normal prerequisites. Prerequisite bypass applies in both reward pool (`buildBonus`) and runtime building (`canBuildStructure`). |
+| 26 | `STARTING_TIER7_DWELLING` | Ancient Citadel | Starting town begins with T7 dwelling pre-built. Prerequisite buildings are NOT included — the player must build or acquire them separately. |
 
 ### Creature Restriction Enforcement (Rules 9, 21, 22)
 
@@ -817,7 +955,7 @@ Restricted heroes are identified by `campState->getLockedHero()` (main hero) and
 | `lib/campaign/CampaignState.cpp` | `getBuiltInRuleShortText()`, `getBuiltInRuleDisplayText()`, `generateBuiltInRuleCandidates()`, bonus pool filtering for active rules |
 | `lib/gameState/CGameStateCampaign.cpp` | `applyRoguelikeBuiltInRule()` — applies all init-time effects (skills, spells, artifacts, army manipulation, neutral creature buffs) |
 | `server/CGameHandler.cpp` | `arrangeStacks()` / `recruitCreatures()` / `garrisonSwap()` — runtime creature restriction enforcement |
-| `server/processors/NewTurnProcessor.cpp` | Growth suppression (Investor, Eagle Eye), growth scaling (Empire Builder), growth +50% (One-Stack Army), growth -25% (Gladiator), income doubling (Investor), income +60% (Conqueror) |
+| `server/processors/NewTurnProcessor.cpp` | Growth suppression (Investor, Eagle Eye), growth scaling (Empire Builder), growth +50% (One-Stack Army), growth -25% (Gladiator), income doubling (Investor), income +30% (Conqueror) |
 | `server/processors/HeroPoolProcessor.cpp` | Hero cap enforcement (Dynamic Duo) |
 | `server/battles/BattleActionProcessor.cpp` | Double damage taken (Glass Cannon Mage), spell/creature damage modifiers (Arcane Dominion), turret damage doubling (Gladiator) |
 | `server/battles/BattleResultProcessor.cpp` | Artifact drop on neutral kill (Monster Hunter) |
@@ -825,3 +963,170 @@ Restricted heroes are identified by `campState->getLockedHero()` (main hero) and
 | `client/lobby/CBonusSelection.cpp` | Draft UI (3-step: faction → hero → rule), rule display on bonus selection screen, single-stack overflow resolution |
 | `lib/spells/adventure/AdventureSpellMechanics.cpp` | Mana cost reduction (1/3) for Fly/Dimension Door/Town Portal |
 | `lib/callback/CGameInfoCallback.cpp` | UI spell cost display for reduced-cost spells |
+
+---
+
+## Daily Events (Roguelike Mode)
+
+Starting from **day 2** (not the first turn), each day has a **20% chance** of triggering a random Daily Event. At most **one** event can occur per day. Events affect **all players** (human and AI) globally and are applied **last** (after all stage rules and campaign rules), making them the most authoritative modifier. Most effects last **one day** only; exceptions noted below.
+
+All randomness is deterministic, seeded with `stageSeed ^ (day * 0x9E3779B9)` to ensure save/load consistency.
+
+When a Daily Event fires, players see an `InfoWindow` notification after the Dominance Report, and the event is displayed in the top-left rules overlay for the duration of that day.
+
+### Event Categories
+
+Events are organized into 5 functional categories (33 events total):
+
+#### Category A: Movement & Hero Effects (7 events)
+
+| # | Enum ID | Display Name | Effect | Duration |
+|---|---------|-------------|--------|----------|
+| 1 | `HEROES_LOSE_MOVEMENT` | Paralysis Fog | All heroes' movement points set to **0**. No hero can move today. | One day |
+| 2 | `MARATHON_DAY` | Asha's Tailwind | All heroes' movement points set to **4,000**. | One day |
+| 3 | `TERRAIN_PENALTY_DOUBLED` | Crumbling Roads | All terrain movement penalties increased (rough terrain discount **-25**, roughly doubling rough terrain cost). | One day (bonus) |
+| 4 | `MANA_STORM` | Mana Storm | All heroes' mana set to **0**. | Permanent (mana lost) |
+| 5 | `ATK_DEF_RANDOMIZED` | Chaos Scramble | Each hero's Attack and Defense set to random values **1–10** (deterministic per hero). | One day (bonus) |
+| 6 | `MIRROR_OF_FATE` | Mirror of Fate | Each hero's Attack ↔ Defense and Spell Power ↔ Knowledge are **swapped** (via ±bonuses). | One day (bonus) |
+| 7 | `MOVEMENT_LOTTERY` | Wheel of Fortune | Half of all heroes (randomly selected) lose all movement; the other half get **double** movement points. | One day |
+
+#### Category B: Combat Effects (5 events)
+
+| # | Enum ID | Display Name | Effect | Duration |
+|---|---------|-------------|--------|----------|
+| 8 | `SPEED_RANDOMIZED` | Temporal Distortion | All creatures' combat speed randomized between **2** and **15**. Checked via `CGameState::currentDailyEvent` flag in battle setup. | One day (flag) |
+| 9 | `BLOOD_MOON` | Blood Moon | All physical damage **doubled** in combat (`CREATURE_DAMAGE +100%`, subtype `creatureDamageBoth`). | One day (bonus) |
+| 10 | `GRAVITY_COLLAPSE` | Gravity Collapse | All creatures gain **flying** in combat. | One day (bonus) |
+| 11 | `SILENCE` | Arcane Silence | All heroes' magic **blocked** in combat (`BLOCK_ALL_MAGIC`). Creature abilities unaffected. | One day (bonus) |
+| 12 | `SPELL_TARGET_CHAOS` | Wild Magic Surge | Every spell in combat has a **50% chance** to hit the wrong side. Checked via `CGameState::currentDailyEvent` flag. | One day (flag) |
+
+#### Category C: Economy & Resources (7 events)
+
+| # | Enum ID | Display Name | Effect | Duration |
+|---|---------|-------------|--------|----------|
+| 13 | `GOLD_SET_10000` | Royal Decree | Every player's gold set to exactly **10,000**. | Permanent (gold set) |
+| 14 | `TAX_DAY` | Tax Collection | Every player loses **50%** of their gold. | Permanent (gold lost) |
+| 15 | `ALL_RESOURCES_PLUS_4` | Trade Caravan | Every player receives **+4** of every resource type. | Permanent (resources gained) |
+| 16 | `WEALTH_REDISTRIBUTION` | Wealth Redistribution | All players' gold is pooled and divided **equally**. | Permanent (gold set) |
+| 17 | `TREASURE_RAIN` | Bountiful Earth | All resource income **doubled** today (extra income grant). | One day |
+| 18 | `GOLD_PLUS_50_PERCENT` | Golden Harvest | Every player's gold increased by **50%**. | Permanent (gold gained) |
+| 19 | `MINES_RESET` | Mine Rebellion | All owned resource mines become **neutral** (lose their owners). | Permanent (ownership reset) |
+
+#### Category D: Recruitment & Town Effects (7 events)
+
+| # | Enum ID | Display Name | Effect | Duration |
+|---|---------|-------------|--------|----------|
+| 20 | `PLAGUE_DAY` | Plague | All unrecruited creature pools in every town **halved**. | Permanent (creatures lost) |
+| 21 | `FREE_TIER_RECRUITMENT` | Guild Discount | All Tier **N** creatures (random 1–7) can be recruited for **free** today. | One day (flag) |
+| 22 | `RECRUITMENT_BAN` | Sacred Truce | **No creatures** may be recruited from any town today. | One day (flag) |
+| 23 | `FREE_BUILDING` | Master Builders | In each town, one random unbuilt building is constructed for **free**. Only buildings that pass prerequisite checks are eligible. | Permanent (building built) |
+| 24 | `WALLS_NO_DAMAGE` | Siege Strike | Arrow towers and keeps deal **0 damage** in all siege battles. | One day (flag) |
+| 25 | `CREATURE_POOL_SURGE` | Creature Surge | All unrecruited creature pools in every town grow by **50%**. | Permanent (creatures added) |
+| 26 | `ANGELIC_INVASION` | Celestial & Necrotic Summons | Human heroes gain **+2 Angels**; AI heroes gain **+2 Bone Dragons** (if a free army slot exists). | Permanent (creatures added) |
+
+#### Category E: Map & World Effects (7 events)
+
+| # | Enum ID | Display Name | Effect | Duration |
+|---|---------|-------------|--------|----------|
+| 27 | `DIPLOMACY_DAY` | Day of Peace | All neutral creature groups **join for free** — no combat required. | One day (flag) |
+| 28 | `HERO_TELEPORT` | Dimensional Rift | One random hero per player is **teleported** to a random walkable tile (uses `DIMENSION_DOOR` move mode). | Permanent (position changed) |
+| 29 | `CHESTS_TO_ARTIFACTS` | Treasure Transmutation | All **treasure chests** on the map are replaced with random **artifacts**. | Permanent (map objects replaced) |
+| 30 | `TIER4_MONSTER_SURGE` | Monster Surge | **5–15** Tier 4 monster groups (10–30 units each) spawn at random map locations. | Permanent (monsters placed) |
+| 31 | `EARTHQUAKE` | Earthquake | A random **50×50 area** is affected: neutral monsters destroyed, mines neutralized, random town buildings razed. | Permanent (map damage) |
+| 32 | `PORTALS_CLOSED` | Portal Shutdown | All monolith teleporters, subterranean gates, and whirlpools are **non-functional**. | One day (flag) |
+| 33 | `ROADBLOCKS` | Roadblocks | Magical barriers block many paths across the map. Heroes must find alternative routes. | One day (flag) |
+
+### Implementation Details
+
+- **One-Day Bonuses** (Categories A/B): Applied via `BonusDuration::ONE_DAY` bonuses on each hero, automatically removed at next day's `NewTurn`.
+- **Game State Flags** (Categories D/E): Checked via `CGameState::currentDailyEvent` in the relevant game logic (recruitment, battle, movement).
+- **Permanent Effects** (Categories C/D/E): State mutations (gold changes, mine ownership, creature pool modifications, map object operations) that persist beyond the event day.
+- **RNG**: `CRandomGenerator` seeded with `stageSeed ^ (day * 0x9E3779B9)` for event selection and parameters; `^ heroID` added for per-hero randomness.
+
+### Implementation Files
+
+| File | Role |
+|------|------|
+| `lib/constants/Enumerations.h` | `EDailyEventType` enum (33 events + `NONE` + `COUNT`) |
+| `lib/gameState/CGameState.h` | `currentDailyEvent`, `dailyEventParam` fields |
+| `server/processors/NewTurnProcessor.h` | `pickDailyEvent()`, `applyDailyEventBonuses()`, `applyDailyEventImmediate()`, `createDailyEventInfoWindow()` |
+| `server/processors/NewTurnProcessor.cpp` | All event logic implementation |
+| `server/CGameHandler.cpp` | Flag checks for recruitment ban, free recruitment, diplomacy, portals, walls |
+| `server/battles/BattleFlowProcessor.cpp` | `WALLS_NO_DAMAGE` tower damage suppression |
+| `server/battles/BattleActionProcessor.cpp` | `SPELL_TARGET_CHAOS` spell target alteration |
+| `lib/gameState/CGameState.cpp` | `SPEED_RANDOMIZED` battle speed randomization |
+| `client/adventureMap/RoguelikeRulesOverlay.cpp` | Overlay short text for each event |
+| `lib/callback/CGameInfoCallback.h/.cpp` | `getCurrentDailyEvent()`, `getDailyEventParam()` public accessors |
+
+---
+
+## First Week Daily Events (Roguelike Mode)
+
+A special subset of Daily Events that only appear during **days 1–5** (the first week). At least **one** First Week event is **guaranteed** to fire by day 5 (forced if none has fired by then). These events replace the normal daily event pool during days 1–5; normal events (the 33 above) only start appearing from **day 6** onwards.
+
+Purpose: make the early game more interesting with interactive choices and strategic trade-offs.
+
+### Event List (9 events)
+
+#### Non-Interactive Events (applied automatically)
+
+| # | Enum ID | Display Name | Effect |
+|---|---------|-------------|--------|
+| 1 | `FW_GOLD_BONUS` | Royal Subsidy | All players receive **+3,000 gold**. |
+| 2 | `FW_FREE_BUILDING` | Master Builders | Each player's first town receives **one random unbuilt building** for free. Only buildings passing `canBuildStructure` checks (`ALLOWED`, `NO_RESOURCES`, or `CANT_BUILD_TODAY`) are eligible. |
+
+#### Interactive Events (Yes/No dialog for human players)
+
+| # | Enum ID | Display Name | Cost | Reward | Duration |
+|---|---------|-------------|------|--------|----------|
+| 3 | `FW_AI_CEASEFIRE` | Peace Offering | **3,000 gold** | AI cannot attack human heroes or towns for **5 days** | Tracked via `aiCeaseFireUntilDay`; enforced in `moveHero()` |
+| 4 | `FW_WANDERING_MERCHANT` | Wandering Merchant | **2,000 gold** | **+2 of every resource** | Immediate |
+| 5 | `FW_NO_COMBAT_CHALLENGE` | Pacifist's Wager | Accept challenge | If human initiates **no combat** until day 5, receive **5,000 gold** on day 6 | Tracked via `noCombatChallengeActive/Violated`; reward on day 6 |
+| 6 | `FW_NO_MINES_CHALLENGE` | Prospector's Gamble | Accept challenge | If human captures **no mines** until day 5, receive **+5 of every resource** on day 6 | Tracked via `noMinesChallengeActive/Violated`; reward on day 6 |
+| 7 | `FW_PORTAL_PEACE` | Portal Warding | **5,000 gold** | AI cannot use monoliths or subterranean gates for **2 weeks** (14 days) | Tracked via `aiPortalBanUntilDay`; enforced in `moveHero()` transit |
+| 8 | `FW_MINE_PROTECTION` | Mine Protection Pact | **All wood + all ore** | AI cannot capture human-owned mines for **2 weeks** (14 days) | Tracked via `aiMineBanUntilDay`; enforced in `setOwner()` |
+| 9 | `FW_LEAN_TO_VISIT` | Roadside Shelter | **All movement** | **1–5 units** of a random non-gold resource (simulating a Lean-To visit). Reward popup shown after acceptance. | Immediate |
+
+### Selection Logic
+
+- **Days 1–5**: `pickDailyEvent()` draws from the FW pool (9 events) only; normal events are blocked.
+- **Day 5 guarantee**: If no FW event has fired by day 5, one is forced (overriding the 20% probability roll).
+- **Day 6+**: Normal daily event pool (33 events) is used; FW events no longer appear.
+- **Challenge payouts**: On day 6, `checkFirstWeekChallengeRewards()` evaluates `noCombatChallengeActive` and `noMinesChallengeActive`. If not violated, rewards are granted to human players.
+
+### AI Behavior Restrictions
+
+FW events that restrict AI are enforced as **hard server-side blocks** (AI literally cannot perform these actions):
+
+| Restriction | Enforcement Point | Mechanism |
+|-------------|-------------------|-----------|
+| AI ceasefire | `CGameHandler::moveHero()` | AI hero movement toward human heroes/towns blocked if `day <= aiCeaseFireUntilDay` |
+| AI portal ban | `CGameHandler::moveHero()` | AI transit through monoliths/subterranean gates blocked if `day <= aiPortalBanUntilDay` |
+| AI mine ban | `CGameHandler::setOwner()` | AI capture of human-owned mines blocked if `day <= aiMineBanUntilDay` |
+
+### Game State Tracking Fields
+
+All fields are in `CGameState` and serialized under `FIRST_WEEK_EVENTS` version:
+
+| Field | Type | Purpose |
+|-------|------|---------|
+| `firstWeekEventFired` | `bool` | Whether at least one FW event has fired (for day-5 guarantee) |
+| `aiCeaseFireUntilDay` | `int32_t` | AI ceasefire expiry day (inclusive) |
+| `aiPortalBanUntilDay` | `int32_t` | AI portal ban expiry day (inclusive) |
+| `aiMineBanUntilDay` | `int32_t` | AI mine capture ban expiry day (inclusive) |
+| `noCombatChallengeActive` | `bool` | Whether the no-combat challenge is active |
+| `noCombatChallengeViolated` | `bool` | Whether the human player initiated combat |
+| `noMinesChallengeActive` | `bool` | Whether the no-mines challenge is active |
+| `noMinesChallengeViolated` | `bool` | Whether the human player captured a mine |
+
+### Implementation Files
+
+| File | Role |
+|------|------|
+| `lib/constants/Enumerations.h` | 8 `FW_*` values in `EDailyEventType` enum |
+| `lib/gameState/CGameState.h` | 8 tracking fields + serialization |
+| `lib/serializer/ESerializationVersion.h` | `FIRST_WEEK_EVENTS` version |
+| `server/processors/NewTurnProcessor.h` | `isFirstWeekEvent()`, `applyFirstWeekEventNonInteractive()`, `applyFirstWeekEventInteractive()`, `checkFirstWeekChallengeRewards()` |
+| `server/processors/NewTurnProcessor.cpp` | FW event logic, dialog callbacks, challenge reward evaluation |
+| `server/CGameHandler.cpp` | AI ceasefire/portal ban/mine ban enforcement, combat/mine challenge violation tracking |
+| `client/adventureMap/RoguelikeRulesOverlay.cpp` | Overlay short text for FW events |

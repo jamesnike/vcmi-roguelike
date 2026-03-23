@@ -330,7 +330,12 @@ void GameStatePackVisitor::visitPlayerEndsGame(PlayerEndsGame & pack)
 
 			if(campState->isRoguelikeCampaign())
 			{
-				if(pack.isAutoAdventure)
+				if(pack.isCompletionTicket)
+				{
+					campState->spendRoguelikeTicket();
+				}
+
+				if(pack.isAutoAdventure || pack.isCompletionTicket)
 				{
 					campState->onAutoAdventureVictory(gs.getStartInfo()->difficulty);
 				}
@@ -1135,6 +1140,10 @@ void GameStatePackVisitor::visitNewTurn(NewTurn & pack)
 
 	if(pack.newRumor)
 		gs.currentRumor = *pack.newRumor;
+
+	gs.currentDailyEvent = pack.dailyEvent;
+	gs.dailyEventParam = pack.dailyEventParam;
+	gs.freeBuildingUsed = 0;
 }
 
 void GameStatePackVisitor::visitSetObjectProperty(SetObjectProperty & pack)

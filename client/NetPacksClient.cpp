@@ -357,6 +357,14 @@ void ApplyClientNetPackVisitor::visitNewTurn(NewTurn & pack)
 		std::string str = newWeek.text.toString();
 		callAllInterfaces(cl, &CGameInterface::showInfoDialog, newWeek.type, str, newWeek.components,(soundBase::soundID)newWeek.soundID);
 	}
+
+	if(pack.dailyEventNotification)
+	{
+		const auto & dailyEvt = *pack.dailyEventNotification;
+
+		std::string str = dailyEvt.text.toString();
+		callAllInterfaces(cl, &CGameInterface::showInfoDialog, dailyEvt.type, str, dailyEvt.components,(soundBase::soundID)dailyEvt.soundID);
+	}
 }
 
 void ApplyClientNetPackVisitor::visitGiveBonus(GiveBonus & pack)

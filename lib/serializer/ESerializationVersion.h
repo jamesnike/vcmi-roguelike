@@ -97,9 +97,18 @@ enum class ESerializationVersion : int32_t
 	ROGUELIKE_EXTRA_REWARD_DELAY, // CampaignBonusExtraRewardGroups::delayStages — bonus applies N+2 stages later instead of N+1
 	ROGUELIKE_EXTRA_HERO_TYPE, // CGameState::roguelikeExtraHeroType serialized for save/load creature-rule enforcement
 	ROGUELIKE_MONDAY_GOLD_RESERVE, // CampaignBonusMondayGoldReserve (index 47); +X% current gold on Monday, capped by town count
+	DAILY_EVENTS, // EDailyEventType in NewTurn + CGameState for roguelike daily events
+	ROGUELIKE_COMPLETION_TICKET, // CampaignState::roguelikeTickets — 2 instant-win tickets per campaign
+	ROGUELIKE_PROMOTED_STAGE_RULES, // CampaignState::promotedStageRules — temp stage rules promoted to permanent
+	FIRST_WEEK_EVENTS, // First-week daily events + AI behavior restriction tracking fields
+	ROGUELIKE_SPELL_SPECIALTY_ENHANCE, // CampaignBonusSpellSpecialty (index 49); enhance hero spell specialty bonus
+	ROGUELIKE_SKILL_SPECIALTY_ENHANCE, // CampaignBonusSkillSpecialty (index 50); enhance hero secondary skill specialty bonus
+	ROGUELIKE_BALLISTA_SPECIALTY_ENHANCE, // CampaignBonusBallistaSpecialty (index 51); enhance ballista stats for ballista specialists
+	ROGUELIKE_PROMOTED_RULE_TIER_CHOICES, // CampaignState::promotedRuleTierChoices — player tier/creature choices made when promoting stage rules
+	ROGUELIKE_REFRESH_BONUSES, // refresh pool for opening reward rerolls; originalGroupCount + groupRarities in CampaignTravel; refreshCost fields in LobbySetCampaignBonus
 
 	RELEASE_170 = HOTA_MAP_STACK_COUNT,
-	CURRENT = ROGUELIKE_MONDAY_GOLD_RESERVE,
+	CURRENT = ROGUELIKE_REFRESH_BONUSES,
 };
 
 static_assert(ESerializationVersion::MINIMAL <= ESerializationVersion::CURRENT, "Invalid serialization version definition!");

@@ -65,6 +65,7 @@
 #include "../lib/CConfigHandler.h"
 #include "../lib/CRandomGenerator.h"
 #include "../lib/CSkillHandler.h"
+#include "../lib/campaign/CampaignState.h"
 #include "../lib/CSoundBase.h"
 
 #include <boost/lexical_cast.hpp>
@@ -591,6 +592,24 @@ CTavernWindow::CTavernWindow(const CGObjectInstance * TavernObj, const std::func
 	else if(GAME->interface()->cb->getResourceAmount(EGameResID::GOLD) < hireCost) //not enough gold
 	{
 		recruit->addHoverText(EButtonState::NORMAL, LIBRARY->generaltexth->tavernInfo[0]); //Cannot afford a Hero
+		recruit->block(true);
+	}
+	else if([&]() {
+		const auto * si = GAME->interface()->cb->getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign())
+		{
+			auto curScen = si->campState->currentScenario();
+			if(curScen.has_value())
+			{
+				const auto & stageRules = si->campState->getStageRules(*curScen);
+				if(std::find(stageRules.begin(), stageRules.end(), RoguelikeStageRuleType::HERO_FATIGUE_TRIPLED) != stageRules.end())
+					return ps->heroHiresThisDay >= 1;
+			}
+		}
+		return false;
+	}())
+	{
+		recruit->addHoverText(EButtonState::NORMAL, "Stage rule: max 1 hero per turn");
 		recruit->block(true);
 	}
 	else if(GAME->interface()->cb->howManyHeroes(true) >= GAME->interface()->cb->getSettings().getInteger(EGameSettings::HEROES_PER_PLAYER_TOTAL_CAP))

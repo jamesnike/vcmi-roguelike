@@ -407,7 +407,17 @@ void CGameHandler::giveExperience(const CGHeroInstance * hero, TExpType amountTo
 		if (maxExp > currHeroExp)
 			canGainCommanderExp = maxExp - currCommanderExp;
 
-		TExpType actualCommanderExperience = amountToGain > canGainCommanderExp ? canGainCommanderExp : amountToGain;
+		TExpType commanderExpToGain = amountToGain;
+
+		// Rule 13: NO_FLEE_NO_SURRENDER → commander exp +50% (perm only)
+		const auto * si = gameInfo().getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign()
+		   && si->campState->hasPromotedStageRule(RoguelikeStageRuleType::NO_FLEE_NO_SURRENDER))
+		{
+			commanderExpToGain = commanderExpToGain * 150 / 100;
+		}
+
+		TExpType actualCommanderExperience = commanderExpToGain > canGainCommanderExp ? canGainCommanderExp : commanderExpToGain;
 
 		SetCommanderProperty scp;
 		scp.heroid = hero->id;
@@ -581,16 +591,35 @@ void CGameHandler::reinitScripting()
 void CGameHandler::init(StartInfo *si, Load::ProgressAccumulator & progressTracking)
 {
 	CMapService mapService;
-	gs = std::make_shared<CGameState>();
-	int requestedSeed = settings["server"]["seed"].Integer();
-	randomizer = std::make_unique<GameRandomizer>(*gs);
-	if (requestedSeed != 0)
-		randomizer->setSeed(requestedSeed);
-	logGlobal->info("Using random seed: %d", randomizer->getDefault().nextInt());
-	gs->preInit(LIBRARY);
-	logGlobal->info("Gamestate created!");
-	gs->init(&mapService, si, *randomizer, progressTracking);
-	logGlobal->info("Gamestate initialized!");
+
+	const bool isRoguelike = si->campState && si->campState->isRoguelikeCampaign();
+	static constexpr int MAX_INIT_RETRIES = 5;
+
+	for (int attempt = 1; ; ++attempt)
+	{
+		try
+		{
+			gs = std::make_shared<CGameState>();
+			int requestedSeed = settings["server"]["seed"].Integer();
+			randomizer = std::make_unique<GameRandomizer>(*gs);
+			if (requestedSeed != 0)
+				randomizer->setSeed(requestedSeed);
+			logGlobal->info("Using random seed: %d", randomizer->getDefault().nextInt());
+			gs->preInit(LIBRARY);
+			logGlobal->info("Gamestate created!");
+			gs->init(&mapService, si, *randomizer, progressTracking);
+			logGlobal->info("Gamestate initialized!");
+			break;
+		}
+		catch (const std::exception & e)
+		{
+			if (!isRoguelike || attempt >= MAX_INIT_RETRIES)
+				throw;
+
+			logGlobal->warn("Roguelike game init attempt %d failed: %s — regenerating map", attempt, e.what());
+			si->campState->refreshStageContentSeed(*si->campState->currentScenario());
+		}
+	}
 
 	for (const auto & elem : gameState().players)
 		turnOrder->addPlayer(elem.first);
@@ -1012,6 +1041,57 @@ bool CGameHandler::moveHero(ObjectInstanceID hid, int3 dst, EMovementMode moveme
 	if (transit && !canFly && !(canWalkOnSea && t.isWater()) && !CGTeleport::isTeleport(objectToVisit))
 		return complainRet("Hero cannot transit over this tile!");
 
+	// Rule 43: AI_DOUBLE_EXPERIENCE → AI cannot attack human in week 1 (perm only)
+	{
+		const auto * si = gameInfo().getStartInfo();
+		if(si && si->campState && si->campState->isRoguelikeCampaign() && asker.isValidPlayer()
+		   && si->campState->hasPromotedStageRule(RoguelikeStageRuleType::AI_DOUBLE_EXPERIENCE))
+		{
+			const auto * askerState = gameInfo().getPlayerState(asker);
+			if(askerState && !askerState->isHuman() && gameState().getDate(Date::DAY) <= 7)
+			{
+				if(objectToVisit && objectToVisit->getOwner().isValidPlayer())
+				{
+					const auto * ownerState = gameInfo().getPlayerState(objectToVisit->getOwner());
+					if(ownerState && ownerState->isHuman())
+						return complainRet("Stage rule: AI cannot attack human in week 1");
+				}
+			}
+		}
+	}
+
+	// First-week event: AI ceasefire (safety net -- AI should already avoid via shouldVisit)
+	{
+		const auto & gs = gameState();
+		if (gs.aiCeaseFireUntilDay > 0 && gs.getDate(Date::DAY) <= gs.aiCeaseFireUntilDay && asker.isValidPlayer())
+		{
+			const auto * askerState = gameInfo().getPlayerState(asker);
+			if (askerState && !askerState->isHuman() && objectToVisit && objectToVisit->getOwner().isValidPlayer())
+			{
+				const auto * ownerState = gameInfo().getPlayerState(objectToVisit->getOwner());
+				if (ownerState && ownerState->isHuman())
+				{
+					logGlobal->warn("AI ceasefire safety net: blocking AI %d from attacking human object at %s", asker.getNum(), dst.toString());
+					return true;
+				}
+			}
+		}
+	}
+
+	// First-week event: AI portal ban
+	{
+		const auto & gs = gameState();
+		if (gs.aiPortalBanUntilDay > 0 && gs.getDate(Date::DAY) <= gs.aiPortalBanUntilDay && transit && asker.isValidPlayer())
+		{
+			const auto * askerState = gameInfo().getPlayerState(asker);
+			if (askerState && !askerState->isHuman() && CGTeleport::isTeleport(objectToVisit))
+			{
+				logGlobal->warn("AI portal ban safety net: blocking AI %d from using teleporter at %s", asker.getNum(), dst.toString());
+				return true;
+			}
+		}
+	}
+
 	//several generic blocks of code
 
 	// should be called if hero changes tile but before applying TryMoveHero package
@@ -1219,6 +1299,34 @@ void CGameHandler::setOwner(const CGObjectInstance * obj, const PlayerColor owne
 {
 	PlayerColor oldOwner = gameState().getOwner(obj->id);
 
+	bool isMine = (obj->ID == Obj::MINE || obj->ID == Obj::ABANDONED_MINE);
+
+	// First-week event: AI mine ban
+	if (isMine && gameState().aiMineBanUntilDay > 0
+		&& gameState().getDate(Date::DAY) <= gameState().aiMineBanUntilDay
+		&& owner.isValidPlayer() && oldOwner.isValidPlayer())
+	{
+		const auto * newOwnerState = gameInfo().getPlayerState(owner);
+		const auto * oldOwnerState = gameInfo().getPlayerState(oldOwner);
+		if (newOwnerState && !newOwnerState->isHuman() && oldOwnerState && oldOwnerState->isHuman())
+		{
+			logGlobal->info("First-week mine ban: blocking AI %d from capturing mine owned by human %d", owner.getNum(), oldOwner.getNum());
+			return;
+		}
+	}
+
+	// First-week challenge: no mines
+	if (isMine && gs->noMinesChallengeRewardDay > 0 && !gs->noMinesChallengeViolated
+		&& owner.isValidPlayer())
+	{
+		const auto * ownerState = gameInfo().getPlayerState(owner);
+		if (ownerState && ownerState->isHuman())
+		{
+			gs->noMinesChallengeViolated = true;
+			logGlobal->info("FW_NO_MINES_CHALLENGE: violated by player %d capturing mine", owner.getNum());
+		}
+	}
+
 	setObjPropertyID(obj->id, ObjProperty::OWNER, owner);
 
 	std::set<PlayerColor> playerColors = {owner, oldOwner};
@@ -1274,6 +1382,7 @@ void CGameHandler::setOwner(const CGObjectInstance * obj, const PlayerColor owne
 				if(!mapObj) continue;
 				auto * mine = dynamic_cast<CGMine *>(mapObj.get());
 				if(!mine || mine->tempOwner == owner) continue;
+				if(mine->visitablePos().z != townPos.z) continue;
 				if(townPos.dist2d(mine->visitablePos()) <= 15)
 				{
 					setObjPropertyID(mine->id, ObjProperty::OWNER, owner);
@@ -2444,6 +2553,9 @@ bool CGameHandler::buildStructure(ObjectInstanceID tid, BuildingID requestedID, 
 		const TResources actualCost = t->getBuildingCost(requestedID);
 		giveResources(t->tempOwner, -actualCost);
 		statistics->accumulatedValues[t->tempOwner].spentResourcesForBuildings += actualCost;
+
+		if (gameState().currentDailyEvent == EDailyEventType::FREE_BUILDING && t->tempOwner.isValidPlayer())
+			gs->freeBuildingUsed |= (1u << t->tempOwner.getNum());
 	}
 
 	//We know what has been built, apply changes. Do this as final step to properly update town window
@@ -2630,6 +2742,8 @@ bool CGameHandler::spellResearch(ObjectInstanceID tid, SpellID spellAtSlot, bool
 
 bool CGameHandler::recruitCreatures(ObjectInstanceID objid, ObjectInstanceID dstid, CreatureID crid, int32_t cram, int32_t fromLvl, PlayerColor player)
 {
+	COMPLAIN_RET_FALSE_IF(gameState().currentDailyEvent == EDailyEventType::RECRUITMENT_BAN, "Cannot recruit: Recruitment Ban daily event is active!");
+
 	const auto * dwelling = dynamic_cast<const CGDwelling *>(gameInfo().getObj(objid));
 	const auto * town = dynamic_cast<const CGTownInstance *>(gameInfo().getObj(objid));
 	const auto * army = dynamic_cast<const CArmedInstance *>(gameInfo().getObj(dstid));
@@ -2749,20 +2863,35 @@ bool CGameHandler::recruitCreatures(ObjectInstanceID objid, ObjectInstanceID dst
 				const auto * ownerPS = gameInfo().getPlayerState(town->getOwner());
 				if(ownerPS && ownerPS->isHuman())
 				{
-					int buildCount = 0;
+					double costPct = 50.0;
 					const int32_t startID = si->campState->getRoguelikeStartingTownObjectID();
 					if(startID >= 0)
 					{
 						const auto * startTown = gameState().getTown(ObjectInstanceID(startID));
-						if(startTown)
-							buildCount = static_cast<int>(startTown->getBuildings().size());
+						if(startTown && startTown->getOwner() == town->getOwner())
+						{
+							int buildCount = static_cast<int>(startTown->getBuildings().size());
+							costPct = std::min(100.0, 5.0 + buildCount * 12.0);
+						}
 					}
-					double costPct = std::min(100.0, 5.0 + buildCount * 12.0);
-					logGlobal->info("BUILDING_COST_RECRUITMENT (server): startID=%d buildCount=%d costPct=%.1f recruitDiscount=%.4f",
-						startID, buildCount, costPct, recruitDiscount);
+					logGlobal->info("BUILDING_COST_RECRUITMENT (server): startID=%d costPct=%.1f recruitDiscount=%.4f",
+						startID, costPct, recruitDiscount);
 					recruitDiscount *= costPct / 100.0;
 				}
 			}
+		}
+	}
+
+	// Rule 16: RANDOM_TIER_STATS_HALVED → nerfed tier recruitment cost -50% (perm only)
+	bool nerfedTierDiscount = false;
+	{
+		const auto & campState = gameInfo().getStartInfo()->campState;
+		if(campState && campState->isRoguelikeCampaign() && campState->currentScenario().has_value()
+		   && campState->hasPromotedStageRule(RoguelikeStageRuleType::RANDOM_TIER_STATS_HALVED))
+		{
+			int nerfedTier = campState->getNerfedCreatureTier(*campState->currentScenario());
+			if(c->getLevel() == nerfedTier)
+				nerfedTierDiscount = true;
 		}
 	}
 
@@ -2771,10 +2900,20 @@ bool CGameHandler::recruitCreatures(ObjectInstanceID objid, ObjectInstanceID dst
 		if(recruitDiscount < 1.0)
 			for(GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
 				res[r] = static_cast<int>(std::ceil(res[r] * recruitDiscount));
+		if(nerfedTierDiscount)
+			for(GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
+				res[r] = res[r] / 2;
 		return res;
 	};
 
-	const TResources discountedUnitCost = applyDiscount(c->getFullRecruitCost());
+	TResources discountedUnitCost = applyDiscount(c->getFullRecruitCost());
+
+	if (gameState().currentDailyEvent == EDailyEventType::FREE_TIER_RECRUITMENT
+		&& c->getLevel() == gameState().dailyEventParam)
+	{
+		for (GameResID r : LIBRARY->resourceTypeHandler->getAllObjects())
+			discountedUnitCost[r] = 0;
+	}
 
 	// Compute max affordable amount using discounted cost.
 	auto maxAffordable = [&]() -> int32_t
@@ -3020,7 +3159,6 @@ bool CGameHandler::moveArtifact(const PlayerColor & player, const ArtifactLocati
 	assert(srcArtSet);
 	assert(dstArtSet);
 
-	// Block equipping artifacts when NULLIFY_ARTIFACTS rule is active
 	auto dstSlotCheck = dst.slot;
 	if(dstSlotCheck == ArtifactPosition::FIRST_AVAILABLE)
 	{
@@ -3030,14 +3168,21 @@ bool CGameHandler::moveArtifact(const PlayerColor & player, const ArtifactLocati
 	}
 	bool isDstEquipment = dstArtSet->bearerType() == ArtBearer::HERO
 		&& ArtifactUtils::isSlotEquipment(dstSlotCheck);
-	if(isDstEquipment)
+	bool isDstWarMachine = dstSlotCheck == ArtifactPosition::MACH1
+		|| dstSlotCheck == ArtifactPosition::MACH2
+		|| dstSlotCheck == ArtifactPosition::MACH3;
+	if(isDstEquipment && !isDstWarMachine && player.isValidPlayer())
 	{
-		const auto * si = gameState().getStartInfo();
-		if(si && si->campState && si->campState->currentScenario().has_value())
+		const auto * ps = gameInfo().getPlayerState(player);
+		if(ps && ps->isHuman())
 		{
-			const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
-			if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
-				COMPLAIN_RET("Cannot equip artifacts: artifacts are nullified this stage!");
+			const auto * si = gameState().getStartInfo();
+			if(si && si->campState && si->campState->currentScenario().has_value())
+			{
+				const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
+				if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
+					COMPLAIN_RET("Cannot equip artifacts: artifacts are nullified this stage!");
+			}
 		}
 	}
 
@@ -3109,14 +3254,18 @@ bool CGameHandler::moveArtifact(const PlayerColor & player, const ArtifactLocati
 
 bool CGameHandler::bulkMoveArtifacts(const PlayerColor & player, ObjectInstanceID srcId, ObjectInstanceID dstId, bool swap, bool equipped, bool backpack)
 {
-	if(equipped)
+	if(equipped && player.isValidPlayer())
 	{
-		const auto * si = gameState().getStartInfo();
-		if(si && si->campState && si->campState->currentScenario().has_value())
+		const auto * ps = gameInfo().getPlayerState(player);
+		if(ps && ps->isHuman())
 		{
-			const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
-			if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
-				COMPLAIN_RET("Cannot equip artifacts: artifacts are nullified this stage!");
+			const auto * si = gameState().getStartInfo();
+			if(si && si->campState && si->campState->currentScenario().has_value())
+			{
+				const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
+				if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
+					COMPLAIN_RET("Cannot equip artifacts: artifacts are nullified this stage!");
+			}
 		}
 	}
 
@@ -3363,12 +3512,19 @@ bool CGameHandler::saveArtifactsCostume(const PlayerColor & player, const Object
 
 bool CGameHandler::switchArtifactsCostume(const PlayerColor & player, const ObjectInstanceID & heroID, uint32_t costumeIdx)
 {
-	const auto * si = gameState().getStartInfo();
-	if(si && si->campState && si->campState->currentScenario().has_value())
+	if(player.isValidPlayer())
 	{
-		const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
-		if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
-			COMPLAIN_RET("Cannot equip artifacts: artifacts are nullified this stage!");
+		const auto * ps = gameInfo().getPlayerState(player);
+		if(ps && ps->isHuman())
+		{
+			const auto * si = gameState().getStartInfo();
+			if(si && si->campState && si->campState->currentScenario().has_value())
+			{
+				const auto & rules = si->campState->getStageRules(*si->campState->currentScenario());
+				if(std::find(rules.begin(), rules.end(), RoguelikeStageRuleType::NULLIFY_ARTIFACTS) != rules.end())
+					COMPLAIN_RET("Cannot equip artifacts: artifacts are nullified this stage!");
+			}
+		}
 	}
 
 	const auto * artSet = gameState().getArtSet(heroID);
@@ -4114,7 +4270,10 @@ void CGameHandler::checkVictoryLossConditionsForPlayer(PlayerColor player)
 		peg.victoryLossCheckResult = victoryLossCheckResult;
 		peg.statistic = *statistics;
 		if(auto cs = gameState().getStartInfo()->campState)
+		{
 			peg.isAutoAdventure = cs->isAutoAdventureInProgress();
+			peg.isCompletionTicket = cs->isCompletionTicketInProgress();
+		}
 		addStatistics(peg.statistic); // add last turn befor win / loss
 		sendAndApply(peg);
 
@@ -4249,6 +4408,21 @@ void CGameHandler::checkQuickDominanceVictory()
 					hero->getNameTranslated(),
 					(unsigned long long)str);
 				playerTotal += str;
+			}
+		}
+		for(const auto * town : playerState.getTowns())
+		{
+			if(town)
+			{
+				ui64 garrisonStr = town->getArmyStrength();
+				if(garrisonStr > 0)
+				{
+					logGlobal->warn("[QDV]   %s town '%s' garrison: strength=%llu",
+						playerState.isHuman() ? "HUMAN" : "AI",
+						town->getNameTranslated(),
+						(unsigned long long)garrisonStr);
+					playerTotal += garrisonStr;
+				}
 			}
 		}
 		logGlobal->warn("[QDV]   %s player total=%llu",
@@ -5223,11 +5397,36 @@ void CGameHandler::newObject(std::shared_ptr<CGObjectInstance> object, PlayerCol
 
 void CGameHandler::startBattle(const CArmedInstance *army1, const CArmedInstance *army2, int3 tile, const CGHeroInstance *hero1, const CGHeroInstance *hero2, const BattleLayout & layout, const CGTownInstance *town)
 {
+	if (gs->noCombatChallengeRewardDay > 0 && !gs->noCombatChallengeViolated)
+	{
+		if (hero1 && hero1->getOwner().isValidPlayer())
+		{
+			const auto * ps = gameInfo().getPlayerState(hero1->getOwner());
+			if (ps && ps->isHuman())
+			{
+				gs->noCombatChallengeViolated = true;
+				logGlobal->info("FW_NO_COMBAT_CHALLENGE: violated by player %d", hero1->getOwner().getNum());
+			}
+		}
+	}
 	battles->startBattle(army1, army2, tile, hero1, hero2, layout, town);
 }
 
 void CGameHandler::startBattle(const CArmedInstance *army1, const CArmedInstance *army2 )
 {
+	if (gs->noCombatChallengeRewardDay > 0 && !gs->noCombatChallengeViolated)
+	{
+		const auto * hero1 = dynamic_cast<const CGHeroInstance *>(army1);
+		if (hero1 && hero1->getOwner().isValidPlayer())
+		{
+			const auto * ps = gameInfo().getPlayerState(hero1->getOwner());
+			if (ps && ps->isHuman())
+			{
+				gs->noCombatChallengeViolated = true;
+				logGlobal->info("FW_NO_COMBAT_CHALLENGE: violated by player %d", hero1->getOwner().getNum());
+			}
+		}
+	}
 	battles->startBattle(army1, army2);
 }
 

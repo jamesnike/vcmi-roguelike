@@ -79,7 +79,7 @@ public:
 	virtual void setCampaignState(std::shared_ptr<CampaignState> newCampaign) = 0;
 	virtual void setCampaignMap(CampaignScenarioID mapId) const = 0;
 	virtual void setCampaignBonus(int bonusId) const = 0;
-	virtual void setCampaignBonuses(const std::vector<int> & bonusIds, const std::map<int, HeroTypeID> & extraHeroFixedChoiceByIndex = {}, const std::map<int, CreatureID> & extraCreatureChoiceByIndex = {}, const std::map<int, int32_t> & extraTierChoiceByIndex = {}) const = 0;
+	virtual void setCampaignBonuses(const std::vector<int> & bonusIds, const std::map<int, HeroTypeID> & extraHeroFixedChoiceByIndex = {}, const std::map<int, CreatureID> & extraCreatureChoiceByIndex = {}, const std::map<int, int32_t> & extraTierChoiceByIndex = {}, int32_t refreshCostGold = 0, int32_t refreshCostOre = 0, int32_t refreshCostWood = 0, int64_t refreshCostExp = 0) const = 0;
 	virtual void setBattleOnlyModeStartInfo(std::shared_ptr<BattleOnlyModeStartInfo> startInfo) const = 0;
 	virtual void setMapInfo(std::shared_ptr<CMapInfo> to, std::shared_ptr<CMapGenOptions> mapGenOpts = {}) const = 0;
 	virtual void setPlayer(PlayerColor color) const = 0;
@@ -98,9 +98,12 @@ public:
 	virtual void sendAbandonCampaignStage() const = 0;
 	virtual void sendCompleteCampaignStageDev() const = 0;
 	virtual void sendRemovePersistentBonus(int bonusIndex) const = 0;
+	virtual void sendPromoteStageRule(int ruleIndex, int tierChoice = -1) const = 0;
 	virtual void sendArmyOverflowResolution(const std::vector<int> & removals, const std::vector<CreatureID> & exclusions) const = 0;
 	virtual void sendAutoAdventure(const std::vector<int> & bonusIds, bool fallbackToManual = false, bool forceDefeat = false) const = 0;
 	virtual void sendAutoAdventureInGame() const = 0;
+	virtual void sendUseCompletionTicket() const = 0;
+	virtual void sendUseCompletionTicketLobby() const = 0;
 };
 
 /// structure to handle running server and connecting to it
@@ -203,7 +206,7 @@ public:
 	void setCampaignState(std::shared_ptr<CampaignState> newCampaign) override;
 	void setCampaignMap(CampaignScenarioID mapId) const override;
 	void setCampaignBonus(int bonusId) const override;
-	void setCampaignBonuses(const std::vector<int> & bonusIds, const std::map<int, HeroTypeID> & extraHeroFixedChoiceByIndex = {}, const std::map<int, CreatureID> & extraCreatureChoiceByIndex = {}, const std::map<int, int32_t> & extraTierChoiceByIndex = {}) const override;
+	void setCampaignBonuses(const std::vector<int> & bonusIds, const std::map<int, HeroTypeID> & extraHeroFixedChoiceByIndex = {}, const std::map<int, CreatureID> & extraCreatureChoiceByIndex = {}, const std::map<int, int32_t> & extraTierChoiceByIndex = {}, int32_t refreshCostGold = 0, int32_t refreshCostOre = 0, int32_t refreshCostWood = 0, int64_t refreshCostExp = 0) const override;
 	void setBattleOnlyModeStartInfo(std::shared_ptr<BattleOnlyModeStartInfo> startInfo) const override;
 	void setMapInfo(std::shared_ptr<CMapInfo> to, std::shared_ptr<CMapGenOptions> mapGenOpts = {}) const override;
 	void setPlayer(PlayerColor color) const override;
@@ -224,9 +227,12 @@ public:
 	void sendAbandonCampaignStage() const override;
 	void sendCompleteCampaignStageDev() const override;
 	void sendRemovePersistentBonus(int bonusIndex) const override;
+	void sendPromoteStageRule(int ruleIndex, int tierChoice = -1) const override;
 	void sendArmyOverflowResolution(const std::vector<int> & removals, const std::vector<CreatureID> & exclusions) const override;
 	void sendAutoAdventure(const std::vector<int> & bonusIds, bool fallbackToManual = false, bool forceDefeat = false) const override;
 	void sendAutoAdventureInGame() const override;
+	void sendUseCompletionTicket() const override;
+	void sendUseCompletionTicketLobby() const override;
 	void sendStartGame(bool allowOnlyAI = false, bool verify = true) const override;
 
 	void startMapAfterConnection(std::shared_ptr<CMapInfo> to);
